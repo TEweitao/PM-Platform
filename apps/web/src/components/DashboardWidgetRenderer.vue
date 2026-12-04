@@ -58,6 +58,14 @@ const scalarData = computed(() => {
       sub: props.queryResult.scalar.sub,
     };
   }
+  if (props.queryResult?.series) {
+    const sum = props.queryResult.series.reduce((acc, s) => acc + Number(s.value || 0), 0);
+    return {
+      value: Math.round(sum * 100) / 100,
+      unit: props.widget.visual?.unit || '',
+      sub: `共 ${props.queryResult.series.length} 组汇总`,
+    };
+  }
   const kpi = props.widget.metricKey ? props.metrics?.kpis?.[props.widget.metricKey] : undefined;
   return kpi ? { ...kpi, unit: props.widget.visual?.unit || kpi.unit } : undefined;
 });

@@ -91,11 +91,25 @@ watch(
   { deep: true },
 );
 
+function selectType(nextType: DashboardWidgetConfig['type']) {
+  draft.type = nextType;
+  if (!draft.query) return;
+  if (nextType === 'kpi_card' || nextType === 'gauge_ring') {
+    draft.query.groupBy = undefined;
+  } else if (
+    (nextType === 'bar_chart' || nextType === 'pie_donut' || nextType === 'progress_bar' || nextType === 'trend_line') &&
+    !draft.query.groupBy
+  ) {
+    draft.query.groupBy = currentEntityMeta.value?.groupFields?.[0]?.key;
+  }
+}
+
 function onEntityChange() {
   if (!draft.query) return;
   const meta = currentEntityMeta.value;
   draft.query.metricField = meta?.numericFields?.[0]?.key;
-  draft.query.groupBy = meta?.groupFields?.[0]?.key;
+  draft.query.groupBy =
+    draft.type === 'kpi_card' || draft.type === 'gauge_ring' ? undefined : meta?.groupFields?.[0]?.key;
   draft.query.filters = [];
 }
 
@@ -126,9 +140,9 @@ function submitSave() {
         <button class="btn btn-sm" @click="emit('close')">关闭</button>
       </div>
 
-      <div class="modal-body grid-12" style="gap: 16px">
+      <div class="modal-body grid-12" style="gap: 18px; align-items: start">
         <!-- 左侧配置区 -->
-        <div class="col-7" style="display: grid; gap: 14px">
+        <div class="col-7" style="display: grid; gap: 14px; min-width: 0">
           <div class="grid-12" style="gap: 8px">
             <div class="col-6">
               <label class="field-label">卡片标题 *</label>
@@ -166,7 +180,7 @@ function submitSave() {
                 type="button"
                 class="btn btn-sm"
                 :class="{ 'btn-primary': draft.type === cat.type }"
-                @click="draft.type = cat.type"
+                @click="selectType(cat.type)"
               >
                 {{ cat.label }}
               </button>
@@ -187,10 +201,10 @@ function submitSave() {
                 <label><input v-model="draft.visual.area" type="checkbox" /> 填充面积阴影</label>
               </template>
               <template v-else-if="draft.type === 'gauge_ring' || draft.type === 'kpi_card'">
-                <div style="display: flex; gap: 8px; align-items: center">
-                  <span>自定义单位：</span>
-                  <input v-model="draft.visual.unit" class="input" style="width: 80px" placeholder="默认自动" />
-                  <span>目标参考值：</span>
+                <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center">
+                  <span style="white-space: nowrap">自定义单位：</span>
+                  <input v-model="draft.visual.unit" class="input" style="width: 90px" placeholder="默认自动" />
+                  <span style="white-space: nowrap">目标参考值：</span>
                   <input v-model.number="draft.visual.targetValue" type="number" class="input" style="width: 110px" placeholder="可选" />
                 </div>
               </template>
@@ -218,7 +232,11 @@ function submitSave() {
               </div>
               <div class="col-4">
                 <label class="field-label">分组维度</label>
-                <select v-model="draft.query.groupBy" class="select">
+                <select
+                  v-model="draft.query.groupBy"
+                  class="select"
+                  :disabled="draft.type === 'kpi_card' || draft.type === 'gauge_ring'"
+                >
                   <option :value="undefined">不分组（单值 / 明细）</option>
                   <option v-for="gf in currentEntityMeta?.groupFields || []" :key="gf.key" :value="gf.key">{{ gf.label }}</option>
                 </select>
@@ -263,12 +281,12 @@ function submitSave() {
         </div>
 
         <!-- 右侧实时预览区 -->
-        <div class="col-5" style="display: flex; flex-direction: column; gap: 8px">
+        <div class="col-5" style="display: flex; flex-direction: column; gap: 8px; position: sticky; top: 0; min-width: 0">
           <div style="display: flex; justify-content: space-between; align-items: center; font-size: 13px">
             <strong>实时效果预览</strong>
             <span v-if="loadingPreview" style="color: var(--brand); font-size: 12px">查询计算中...</span>
           </div>
-          <div style="flex: 1; background: var(--bg); padding: 12px; border-radius: 10px; border: 1px dashed var(--line-2)">
+          <div style="background: var(--bg); padding: 14px; border-radius: 10px; border: 1px dashed var(--line-2); min-height: 200px">
             <DashboardWidgetRenderer :widget="draft" :metrics="metrics" :query-result="previewResult" />
           </div>
         </div>
