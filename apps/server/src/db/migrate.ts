@@ -1,0 +1,363 @@
+/**
+ * @module server/db/migrate
+ * @description 幂等数据库建表脚本，覆盖系统配置、权限隔离、多项目底座、工程量、台账、进度、结算与可编排看板全部 22 张表。
+ */
+
+import type { DbClient } from './client.js';
+
+const DDL_STATEMENTS = [
+  // 1. 系统配置中心
+  `CREATE TABLE IF NOT EXISTS system_configs (
+    category TEXT NOT NULL,
+    config_key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    encrypted_secrets TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 0,
+    updated_by TEXT,
+    updated_at TEXT NOT NULL
+  )`,
+
+  // 2. 全局用户表
+  `CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    email TEXT DEFAULT '',
+    phone TEXT DEFAULT '',
+    unit_name TEXT DEFAULT '',
+    is_super_admin INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL
+  )`,
+
+  // 3. 第三方身份绑定表（飞书 / OIDC 与本地用户解耦绑定）
+  `CREATE TABLE IF NOT EXISTS user_identities (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    profile_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    UNIQUE(provider, external_id)
+  )`,
+
+  // 4. 外部扩展应用插槽（按全局或项目挂载外部 Web 系统）
+  `CREATE TABLE IF NOT EXISTS external_apps (
+    id TEXT PRIMARY KEY,
+    project_id TEXT,
+    name TEXT NOT NULL,
+    subtitle TEXT DEFAULT '',
+    url TEXT NOT NULL,
+    open_mode TEXT NOT NULL DEFAULT 'new_tab',
+    allowed_roles_json TEXT NOT NULL DEFAULT '[]',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  )`,
+
+  // 5. 多项目主表
+  `CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    owner_org TEXT DEFAULT '',
+    project_type TEXT DEFAULT '通用工程',
+    description TEXT DEFAULT '',
+    planned_start_date TEXT DEFAULT '',
+    planned_end_date TEXT DEFAULT '',
+    quality_standard TEXT DEFAULT '合格',
+    warranty_period TEXT DEFAULT '2年',
+    status TEXT NOT NULL DEFAULT 'active',
+    settings_json TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+
+  // 6. 项目成员与标段授权范围
+  `CREATE TABLE IF NOT EXISTS project_members (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role_code TEXT NOT NULL,
+    section_scopes_json TEXT NOT NULL DEFAULT '["ALL"]',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    UNIQUE(project_id, user_id)
+  )`,
+
+  // 7. 项目角色模块权限矩阵
+  `CREATE TABLE IF NOT EXISTS project_role_permissions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    role_code TEXT NOT NULL,
+    permissions_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(project_id, role_code)
+  )`,
+
+  // 8. 标段 / 分包主表
+  `CREATE TABLE IF NOT EXISTS sections (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    section_type TEXT NOT NULL DEFAULT '施工',
+    region_scope TEXT DEFAULT '',
+    contractor TEXT DEFAULT '',
+    credit_code TEXT DEFAULT '',
+    legal_rep TEXT DEFAULT '',
+    pm_name TEXT DEFAULT '',
+    pm_phone TEXT DEFAULT '',
+    contract_amount REAL NOT NULL DEFAULT 0,
+    control_price REAL NOT NULL DEFAULT 0,
+    float_rate REAL NOT NULL DEFAULT 0,
+    provisional_sum REAL NOT NULL DEFAULT 0,
+    safety_fee REAL NOT NULL DEFAULT 0,
+    labor_fee REAL NOT NULL DEFAULT 0,
+    duration_months REAL NOT NULL DEFAULT 0,
+    duration_days INTEGER NOT NULL DEFAULT 0,
+    bond_amount REAL NOT NULL DEFAULT 0,
+    advance_amount REAL NOT NULL DEFAULT 0,
+    planned_start_date TEXT DEFAULT '',
+    planned_end_date TEXT DEFAULT '',
+    remark TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(project_id, code)
+  )`,
+
+  // 9. 通用作业单元表（替代特定行业硬编码表）
+  `CREATE TABLE IF NOT EXISTS work_units (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    section_id TEXT REFERENCES sections(id) ON DELETE SET NULL,
+    code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    region TEXT DEFAULT '',
+    drawing_no TEXT DEFAULT '',
+    estimated_amount REAL NOT NULL DEFAULT 0,
+    current_stage TEXT NOT NULL DEFAULT '未开工',
+    stage_dates_json TEXT NOT NULL DEFAULT '{}',
+    is_settled INTEGER NOT NULL DEFAULT 0,
+    settled_month_id TEXT DEFAULT '',
+    planned_start_date TEXT DEFAULT '',
+    planned_end_date TEXT DEFAULT '',
+    extra_fields_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(project_id, code)
+  )`,
+
+  // 10. 工程量清单字典
+  `CREATE TABLE IF NOT EXISTS boq_items (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    code TEXT NOT NULL,
+    sort_no INTEGER NOT NULL DEFAULT 0,
+    category TEXT DEFAULT '通用分部',
+    name TEXT NOT NULL,
+    spec TEXT DEFAULT '',
+    unit TEXT DEFAULT '项',
+    unit_price REAL NOT NULL DEFAULT 0,
+    work_content TEXT DEFAULT '',
+    calc_rule TEXT DEFAULT '',
+    extra_fields_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    UNIQUE(project_id, code)
+  )`,
+
+  // 11. 标段 × 清单项基线与进度
+  `CREATE TABLE IF NOT EXISTS boq_section_baselines (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    section_id TEXT NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
+    boq_item_id TEXT NOT NULL REFERENCES boq_items(id) ON DELETE CASCADE,
+    unit_price REAL NOT NULL DEFAULT 0,
+    baseline_qty REAL NOT NULL DEFAULT 0,
+    baseline_amount REAL NOT NULL DEFAULT 0,
+    completed_qty REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    UNIQUE(project_id, section_id, boq_item_id)
+  )`,
+
+  // 12. 作业单元 × 清单项工程量明细
+  `CREATE TABLE IF NOT EXISTS unit_boq_quantities (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    work_unit_id TEXT NOT NULL REFERENCES work_units(id) ON DELETE CASCADE,
+    boq_item_id TEXT NOT NULL REFERENCES boq_items(id) ON DELETE CASCADE,
+    quantity REAL NOT NULL DEFAULT 0,
+    unit_price REAL NOT NULL DEFAULT 0,
+    amount REAL NOT NULL DEFAULT 0,
+    UNIQUE(project_id, work_unit_id, boq_item_id)
+  )`,
+
+  // 13. 项目合同与违约条款库
+  `CREATE TABLE IF NOT EXISTS project_clauses (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    clause_no TEXT NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    penalty_standard TEXT DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0
+  )`,
+
+  // 14. 通用登记台账（9类统一业务台账 + 变更审批）
+  `CREATE TABLE IF NOT EXISTS ledger_records (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    section_id TEXT REFERENCES sections(id) ON DELETE SET NULL,
+    resource_type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    record_no TEXT DEFAULT '',
+    status TEXT DEFAULT '',
+    record_date TEXT DEFAULT '',
+    due_date TEXT DEFAULT '',
+    amount REAL NOT NULL DEFAULT 0,
+    work_unit_code TEXT DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+
+  // 15. 里程碑考核矩阵
+  `CREATE TABLE IF NOT EXISTS milestones (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    section_id TEXT NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
+    dimension TEXT NOT NULL,
+    target_percent INTEGER NOT NULL,
+    planned_date TEXT DEFAULT '',
+    actual_date TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT '未到期',
+    remark TEXT DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE(project_id, section_id, dimension, target_percent)
+  )`,
+
+  // 16. 作业单元进度流转流水
+  `CREATE TABLE IF NOT EXISTS unit_progress_logs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    work_unit_id TEXT NOT NULL REFERENCES work_units(id) ON DELETE CASCADE,
+    from_stage TEXT NOT NULL,
+    to_stage TEXT NOT NULL,
+    is_reset INTEGER NOT NULL DEFAULT 0,
+    team_name TEXT DEFAULT '',
+    remark TEXT DEFAULT '',
+    operator_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+
+  // 17. 工程量本期填报流水
+  `CREATE TABLE IF NOT EXISTS qty_progress_logs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    baseline_id TEXT NOT NULL REFERENCES boq_section_baselines(id) ON DELETE CASCADE,
+    section_id TEXT NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
+    boq_item_id TEXT NOT NULL REFERENCES boq_items(id) ON DELETE CASCADE,
+    delta_qty REAL NOT NULL,
+    total_after REAL NOT NULL,
+    report_date TEXT NOT NULL,
+    remark TEXT DEFAULT '',
+    operator_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+
+  // 18. 月度结算台账
+  `CREATE TABLE IF NOT EXISTS settlement_months (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    section_id TEXT NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
+    month TEXT NOT NULL,
+    settle_type TEXT NOT NULL DEFAULT '实际',
+    status TEXT NOT NULL DEFAULT '已入账',
+    qty_amount REAL NOT NULL DEFAULT 0,
+    allowance REAL NOT NULL DEFAULT 0,
+    output_value REAL NOT NULL DEFAULT 0,
+    payable_amount REAL NOT NULL DEFAULT 0,
+    advance_deduction REAL NOT NULL DEFAULT 0,
+    actual_pay REAL NOT NULL DEFAULT 0,
+    rates_snapshot_json TEXT NOT NULL DEFAULT '{}',
+    remark TEXT DEFAULT '',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+
+  // 19. 月度结算核验明细行
+  `CREATE TABLE IF NOT EXISTS settlement_items (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    settlement_month_id TEXT NOT NULL REFERENCES settlement_months(id) ON DELETE CASCADE,
+    work_unit_code TEXT DEFAULT '',
+    boq_code TEXT DEFAULT '',
+    boq_name TEXT DEFAULT '',
+    spec TEXT DEFAULT '',
+    unit TEXT DEFAULT '',
+    unit_price REAL NOT NULL DEFAULT 0,
+    quantity REAL NOT NULL DEFAULT 0,
+    amount REAL NOT NULL DEFAULT 0
+  )`,
+
+  // 20. 统一图纸 / 影像 / 台账附件表
+  `CREATE TABLE IF NOT EXISTS attachments (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    section_id TEXT,
+    biz_type TEXT NOT NULL,
+    biz_id TEXT NOT NULL,
+    stage_tag TEXT DEFAULT '',
+    file_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    file_size INTEGER NOT NULL DEFAULT 0,
+    storage_driver TEXT NOT NULL DEFAULT 'local',
+    storage_key TEXT NOT NULL,
+    uploaded_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+
+  // 21. 可编排总览视图表
+  `CREATE TABLE IF NOT EXISTS project_dashboards (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    is_default INTEGER NOT NULL DEFAULT 0,
+    layout_json TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+
+  // 22. 系统操作审计日志
+  `CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT DEFAULT '',
+    user_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    resource_type TEXT NOT NULL,
+    resource_id TEXT DEFAULT '',
+    summary TEXT DEFAULT '',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+  )`,
+
+  // 关键高频查询索引
+  `CREATE INDEX IF NOT EXISTS idx_sections_proj ON sections(project_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_units_proj_sec ON work_units(project_id, section_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_boq_proj ON boq_items(project_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_ledger_proj_type ON ledger_records(project_id, resource_type)`,
+  `CREATE INDEX IF NOT EXISTS idx_attach_proj_biz ON attachments(project_id, biz_type, biz_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_audit_proj_time ON audit_logs(project_id, created_at)`,
+];
+
+/**
+ * 执行幂等建表与索引迁移
+ */
+export async function runMigrations(db: DbClient): Promise<void> {
+  for (const ddl of DDL_STATEMENTS) {
+    await db.exec(ddl);
+  }
+}
