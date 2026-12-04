@@ -1,0 +1,487 @@
+/**
+ * @module server/test/platform
+ * @description PM-Platform 端到端核心集成测试套件（基于内存 SQLite 与临时本地卷，零外部依赖运行）。
+ */
+
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as XLSX from 'xlsx';
+import { buildApp } from '../src/app.js';
+import { resetMasterKeyCache } from '../src/core/crypto.js';
+
+describe('PM-Platform 核心闭环集成测试', () => {
+  let tmpDir: string;
+  let adminToken = '';
+  let limitedToken = '';
+  let projectAId = '';
+  let projectBId = '';
+  let sec1Id = '';
+  let sec2Id = '';
+  let attachIdInSec2 = '';
+  let appCtx: Awaited<ReturnType<typeof buildApp>>;
+
+  beforeAll(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pmp-test-'));
+    resetMasterKeyCache();
+    appCtx = await buildApp({
+      dialect: 'sqlite',
+      sqlitePath: path.join(tmpDir, 'test.db'),
+      dataDir: tmpDir,
+      webDistDir: path.join(tmpDir, 'no-web'),
+    });
+    // 将默认本地存储路径指向临时测试目录
+    await appCtx.ctx.configCenter.saveConfig('storage', { localBaseDir: path.join(tmpDir, 'uploads') }, 'test');
+  });
+
+  afterAll(async () => {
+    if (appCtx) {
+      await appCtx.app.close();
+      await appCtx.db.close();
+    }
+    if (tmpDir) await fs.rm(tmpDir, { recursive: true, force: true });
+    resetMasterKeyCache();
+  });
+
+  it('1. 空白数据库零配置启动并完成 Setup Wizard 初始化与登录', async () => {
+    const pub1 = await appCtx.app.inject({ method: 'GET', url: '/api/v1/system/public-config' });
+    expect(pub1.statusCode).toBe(200);
+    expect(pub1.json().data.initialized).toBe(false);
+
+    const initRes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/setup/initialize',
+      payload: {
+        siteTitle: '测试通用工程平台',
+        username: 'admin',
+        password: 'password123',
+        displayName: '超级管理员',
+      },
+    });
+    expect(initRes.statusCode).toBe(200);
+    expect(initRes.json().data.token).toBeTruthy();
+
+    // 禁止重复初始化
+    const initDup = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/setup/initialize',
+      payload: { username: 'hacker', password: 'password123', displayName: 'x' },
+    });
+    expect(initDup.statusCode).toBe(409);
+
+    const loginRes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'admin', password: 'password123' },
+    });
+    expect(loginRes.statusCode).toBe(200);
+    adminToken = loginRes.json().data.token;
+  });
+
+  it('2. 配置中心 AES-256-GCM 密文落库、掩码保护与存储探针校验', async () => {
+    const putRes = await appCtx.app.inject({
+      method: 'PUT',
+      url: '/api/v1/system/configs/auth',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        feishu: { enabled: true, appId: 'cli_test_id', appSecret: 'super_secret_feishu_999', redirectUri: '' },
+      },
+    });
+    expect(putRes.statusCode).toBe(200);
+    expect(putRes.json().data.feishu.appSecret).toContain('****');
+
+    // 直接查库核实确实为 v1: 密文，绝无明文 Secret
+    const rawRow = await appCtx.db.queryOne<{ encrypted_secrets: string }>(
+      "SELECT encrypted_secrets FROM system_configs WHERE config_key = 'auth'",
+    );
+    expect(rawRow?.encrypted_secrets.startsWith('v1:')).toBe(true);
+    expect(rawRow?.encrypted_secrets).not.toContain('super_secret_feishu_999');
+
+    // 再提交带掩码的 JSON，校验不会覆盖掉真实内存解密值
+    await appCtx.app.inject({
+      method: 'PUT',
+      url: '/api/v1/system/configs/auth',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { feishu: { enabled: true, appId: 'cli_test_id', appSecret: putRes.json().data.feishu.appSecret } },
+    });
+    const decrypted = await appCtx.ctx.configCenter.getConfig('auth');
+    expect(decrypted.feishu.appSecret).toBe('super_secret_feishu_999');
+
+    // 本地存储读写探针测试
+    const probe = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/system/configs/storage/test',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(probe.statusCode).toBe(200);
+    expect(probe.json().data.ok).toBe(true);
+  });
+
+  it('3. 空白建项目 + 动态清单 Excel 模板下载 + 智能列映射自动增字段入库', async () => {
+    const pARes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/projects',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        code: 'PRJ-A',
+        name: '某市政管廊工程',
+        settings: {
+          unitLabel: '工作井',
+          boqFields: [{ key: 'material_grade', label: '材质等级', type: 'text', showInTable: true, includeInTemplate: true }],
+          settlementRates: { advanceRate: 0.3, progressPayRate: 0.7, deductionRate: 0.5 },
+        },
+        initialSections: [
+          { code: 'S01', name: '一标段', sectionType: '施工', contractAmount: 1000000, provisionalSum: 100000 },
+          { code: 'S02', name: '二标段', sectionType: '施工', contractAmount: 500000, provisionalSum: 0 },
+        ],
+      },
+    });
+    expect(pARes.statusCode).toBe(200);
+    projectAId = pARes.json().data.id;
+
+    // 建第二个完全隔离的项目 B（自定义比例 0% 预付款 / 80% 进度款）
+    const pBRes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/projects',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        code: 'PRJ-B',
+        name: '数据中心机电项目',
+        settings: {
+          unitLabel: '机房',
+          settlementRates: { advanceRate: 0, progressPayRate: 0.8, deductionRate: 0 },
+        },
+        initialSections: [{ code: 'M01', name: '机电标段', sectionType: '施工', contractAmount: 200000, provisionalSum: 0 }],
+      },
+    });
+    expect(pBRes.statusCode).toBe(200);
+    projectBId = pBRes.json().data.id;
+
+    const secsRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/sections`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const secs = secsRes.json().data as Array<{ id: string; code: string }>;
+    sec1Id = secs.find((s) => s.code === 'S01')!.id;
+    sec2Id = secs.find((s) => s.code === 'S02')!.id;
+
+    // 下载动态生成的 .xlsx 清单模板，验证含项目自定义列“材质等级”
+    const tplRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/import/template?target=boq`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(tplRes.statusCode).toBe(200);
+    const wb = XLSX.read(tplRes.rawPayload, { type: 'buffer' });
+    const tplRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[wb.SheetNames[0]]);
+    expect(Object.keys(tplRows[0])).toContain('材质等级');
+
+    // 通过列映射导入清单（含新增动态字段“供货方式”）
+    const importBoq = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/import/commit`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        target: 'boq',
+        rows: [
+          { 编码: 'B01', 名称: '混凝土浇筑', 单位: 'm3', 单价: 500, 材质等级: 'C40', 供货方式: '甲供' },
+          { 编码: 'B02', 名称: '管道安装', 单位: 'm', 单价: 200, 材质等级: '304不锈钢', 供货方式: '乙供' },
+        ],
+        columnMap: {
+          编码: 'code',
+          名称: 'name',
+          单位: 'unit',
+          单价: 'unitPrice',
+          材质等级: 'custom:material_grade',
+          供货方式: 'custom:supply_mode',
+        },
+        newCustomFields: [{ key: 'supply_mode', label: '供货方式', type: 'text', showInTable: true }],
+      },
+    });
+    expect(importBoq.statusCode).toBe(200);
+    expect(importBoq.json().data.count).toBe(2);
+
+    // 导入两个标段的工作井及工程量
+    await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/import/commit`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        target: 'units',
+        rows: [
+          { 编码: 'W-01', 名称: '一号工作井', 标段: 'S01', 区域: '东区', 估算: 10000 },
+          { 编码: 'W-02', 名称: '二号工作井', 标段: 'S02', 区域: '西区', 估算: 20000 },
+        ],
+        columnMap: { 编码: 'code', 名称: 'name', 标段: 'sectionCode', 区域: 'region', 估算: 'estimatedAmount' },
+      },
+    });
+
+    await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/import/commit`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        target: 'unit_quantities',
+        rows: [{ 单元: 'W-01', 清单: 'B01', 数量: 20 }],
+        columnMap: { 单元: 'unitCode', 清单: 'boqCode', 数量: 'quantity' },
+      },
+    });
+  });
+
+  it('4. 两级权限与标段数据范围严格隔离 (403 越权拦截)', async () => {
+    // 创建一个仅拥有项目 A 标段 S01 的承包人项目负责人账号
+    const uRes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/system/users',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { username: 'pm_s01', password: 'password123', displayName: '一标负责人' },
+    });
+    const pmUserId = uRes.json().data.id;
+
+    await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/members`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { userId: pmUserId, roleCode: 'contractor_pm', sectionScopes: [sec1Id] },
+    });
+
+    const loginPm = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'pm_s01', password: 'password123' },
+    });
+    limitedToken = loginPm.json().data.token;
+
+    // 1) 不能访问项目 B
+    const crossProj = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectBId}/work-units`,
+      headers: { authorization: `Bearer ${limitedToken}` },
+    });
+    expect(crossProj.statusCode).toBe(403);
+
+    // 2) 项目 A 只能看见 S01 的 W-01，看不见 S02 的 W-02
+    const visibleUnits = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/work-units`,
+      headers: { authorization: `Bearer ${limitedToken}` },
+    });
+    expect(visibleUnits.statusCode).toBe(200);
+    const list = visibleUnits.json().data as Array<{ code: string; id: string }>;
+    expect(list.map((x) => x.code)).toEqual(['W-01']);
+
+    // 3) 直接指定 S02 筛选或向 S02 提交进度返回 403
+    const forbiddenSec = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/work-units?sectionId=${sec2Id}`,
+      headers: { authorization: `Bearer ${limitedToken}` },
+    });
+    expect(forbiddenSec.statusCode).toBe(403);
+
+    // 4) 管理员为 S02 传一张图纸，一标段账号无权下载
+    const boundary = '----PmpTestBoundary';
+    const body = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="sec2.txt"\r\nContent-Type: text/plain\r\n\r\n`),
+      Buffer.from('drawing-bytes'),
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    const upRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/attachments?bizType=ledger&bizId=test&sectionId=${sec2Id}`,
+      headers: { authorization: `Bearer ${adminToken}`, 'content-type': `multipart/form-data; boundary=${boundary}` },
+      payload: body,
+    });
+    expect(upRes.statusCode).toBe(200);
+    attachIdInSec2 = upRes.json().data.id;
+
+    const dlForbidden = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/attachments/${attachIdInSec2}/download`,
+      headers: { authorization: `Bearer ${limitedToken}` },
+    });
+    expect(dlForbidden.statusCode).toBe(403);
+
+    const dlAllowed = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/attachments/${attachIdInSec2}/download`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(dlAllowed.statusCode).toBe(200);
+    expect(dlAllowed.body).toBe('drawing-bytes');
+  });
+
+  it('5. 施工进度推进、月度结算服务端重算与防重入账校验', async () => {
+    const unitsRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/work-units`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const w01 = (unitsRes.json().data as Array<{ id: string; code: string }>).find((u) => u.code === 'W-01')!;
+
+    // 推进阶段至已验收
+    const advRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/progress/units/batch`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { unitIds: [w01.id], targetStage: '已验收' },
+    });
+    expect(advRes.statusCode).toBe(200);
+
+    // 不传 force 不允许倒退阶段
+    const backRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/progress/units/batch`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { unitIds: [w01.id], targetStage: '主体施工' },
+    });
+    expect(backRes.statusCode).toBe(400);
+
+    // 月度结算入账（S01 合同100万-暂列10万，预付=27万；本期产值=10万 -> 进度款7万 -> 抵扣3.5万 -> 实付3.5万）
+    const settleRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/settlement/commit`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        sectionId: sec1Id,
+        month: '2026-11',
+        items: [{ workUnitCode: 'W-01', boqCode: 'B01', boqName: '混凝土浇筑', unitPrice: 500, quantity: 200 }],
+      },
+    });
+    expect(settleRes.statusCode).toBe(200);
+    expect(settleRes.json().data.outputValue).toBe(100000);
+    expect(settleRes.json().data.payableAmount).toBe(70000);
+    expect(settleRes.json().data.advanceDeduction).toBe(35000);
+    expect(settleRes.json().data.actualPay).toBe(35000);
+
+    // 同标段同月份防重复入账
+    const dupMonth = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/settlement/commit`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        sectionId: sec1Id,
+        month: '2026-11',
+        items: [{ boqCode: 'B01', unitPrice: 500, quantity: 10 }],
+      },
+    });
+    expect(dupMonth.statusCode).toBe(409);
+
+    // 跨月份但重复结算已入账单元 W-01 也被阻止
+    const dupUnit = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/settlement/commit`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        sectionId: sec1Id,
+        month: '2026-12',
+        items: [{ workUnitCode: 'W-01', boqCode: 'B01', unitPrice: 500, quantity: 10 }],
+      },
+    });
+    expect(dupUnit.statusCode).toBe(409);
+  });
+
+  it('6. 可编排总览指标聚合、Agent 本地兜底排布及跨表健康体检', async () => {
+    const mRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/dashboards/metrics`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(mRes.statusCode).toBe(200);
+    expect(mRes.json().data.kpis.total_settled_pay.value).toBe(35000);
+
+    const agentRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/dashboards/agent-compose`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { prompt: '请给我生成一个包含数据指标块、各标段进度条、月度结算趋势和甘特图的视图' },
+    });
+    expect(agentRes.statusCode).toBe(200);
+    const widgets = agentRes.json().data.layout.widgets as Array<{ type: string }>;
+    expect(widgets.some((w) => w.type === 'gantt_timeline')).toBe(true);
+    expect(widgets.some((w) => w.type === 'trend_line')).toBe(true);
+    expect(widgets.some((w) => w.type === 'progress_bar')).toBe(true);
+
+    // 保存 Agent 生成的视图
+    const saveDash = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/dashboards`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { name: 'Agent 生成视图', layout: agentRes.json().data.layout },
+    });
+    expect(saveDash.statusCode).toBe(200);
+
+    // 健康体检接口
+    const healthRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/health/audit`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(healthRes.statusCode).toBe(200);
+    expect(typeof healthRes.json().data.score).toBe('number');
+  });
+
+  it('7. 自定义结算比例(0/80/0)、台账变更审批、里程碑同步及非法看板结构拦截', async () => {
+    // 1) 在项目 B（0% 预付款 / 80% 进度款）验证结算计算精确性
+    const secsB = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectBId}/sections`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const secBId = secsB.json().data[0].id;
+    const settleB = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectBId}/settlement/commit`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        sectionId: secBId,
+        month: '2026-11',
+        items: [{ boqCode: 'M01', unitPrice: 1000, quantity: 50 }],
+      },
+    });
+    expect(settleB.statusCode).toBe(200);
+    expect(settleB.json().data.outputValue).toBe(50000);
+    expect(settleB.json().data.payableAmount).toBe(40000);
+    expect(settleB.json().data.advanceDeduction).toBe(0);
+    expect(settleB.json().data.actualPay).toBe(40000);
+
+    // 2) 台账登记工程变更并批准
+    const chgRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/ledgers/changes`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { sectionId: sec1Id, title: '新增管沟变更', status: '待审批', amount: 15000 },
+    });
+    expect(chgRes.statusCode).toBe(200);
+    const chgId = chgRes.json().data.id;
+    const auditRes = await appCtx.app.inject({
+      method: 'PATCH',
+      url: `/api/v1/projects/${projectAId}/ledgers/changes/${chgId}/audit`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { decision: '已批准', opinion: '同意按实调整' },
+    });
+    expect(auditRes.statusCode).toBe(200);
+    expect(auditRes.json().data.status).toBe('已批准');
+
+    // 3) 里程碑同步
+    const msSync = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/milestones/sync`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(msSync.statusCode).toBe(200);
+
+    // 4) 非法看板布局被 Zod 拦截返回 400
+    const badDash = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/dashboards`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        name: '非法布局',
+        layout: { version: 1, widgets: [{ id: 'x', type: 'hacked_script', title: 'x', colSpan: 99, metricKey: 'x' }] },
+      },
+    });
+    expect(badDash.statusCode).toBe(400);
+  });
+});

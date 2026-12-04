@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: pmp
+      POSTGRES_USER: pmp
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pmp_change_me}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pmp -d pmp"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOST: 0.0.0.0
+      DB_DIALECT: postgres
+      DATABASE_URL: postgres://pmp:${POSTGRES_PASSWORD:-pmp_change_me}@db:5432/pmp
+      DATA_DIR: /app/data
+      UPLOAD_DIR: /app/data/uploads
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data:/app/data
+
+volumes:
+  pg_data:
