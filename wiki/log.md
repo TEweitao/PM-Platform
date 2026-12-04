@@ -29,3 +29,9 @@
 - 新增 `apps/server/src/modules/dashboard-query.ts` 动态查询执行器及 `/dashboards/schema`、`/dashboards/query` 路由，严格执行标段 Scope 裁剪；升级 `/dashboards/agent-compose` 支持 `add_widget` 新建自定义口径卡片。
 - 新增 `apps/web/src/components/WidgetBuilderModal.vue` 所见即所得新建/编辑卡片工作室，升级 `DashboardWidgetRenderer.vue` 与 `DashboardView.vue`。
 - 涉及专题页：`topics/dashboard-agent.md`。
+
+## [2026-12-04] feat | 落地通用型 Agent 会话助手（查数+两段式登记）与两层配置中心
+- 扩展 `@pmp/shared` 及数据库（新增 `ai_sessions` 与 `ai_call_logs` 表），升级 `config-center.ts` 支持主模型/多模态识图模型/看板编排模型三密钥 AES-256-GCM 加密存库与运行护栏锁定。
+- 新增 `apps/server/src/modules/ai-tools.ts` 与 `ai-assistant.ts`，实现 6 大只读 Tool、5 大可编辑草稿 Tool、单元消歧、附件识别三态核对、`/ai/commit` 幂等防重落库与未配 Key 本地兜底。
+- 新增前端 `AgentConfigView.vue`（4 大配置域+监控）、`ProjectAdminView.vue` 项目级 Agent 业务配置页及全局悬浮 `AiChatDrawer.vue`。
+- 涉及专题页：`topics/config-center.md`、`topics/dashboard-agent.md`。

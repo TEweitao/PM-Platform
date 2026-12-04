@@ -86,6 +86,8 @@ export interface ProjectSettings {
   milestonePercents: number[];
   /** 启用的业务模块 */
   enabledModules: ModuleKey[];
+  /** 项目级 Agent 业务配置 */
+  agent?: ProjectAgentConfig;
 }
 
 /** 项目角色编码 */
@@ -247,4 +249,132 @@ export interface ProjectAccessContext {
   /** "ALL" 或具体允许访问的标段 ID 列表 */
   sectionScopes: string[];
   permissions: Record<ModuleKey, { read: boolean; write: boolean }>;
+}
+
+/* ======================== Agent 配置与会话助手领域类型 ======================== */
+
+/** 只读 Tool 能力标识 */
+export type AgentReadToolKey =
+  | 'search_units'
+  | 'query_boq'
+  | 'query_progress_and_alerts'
+  | 'query_ledger'
+  | 'query_settlement'
+  | 'query_health';
+
+/** 可起草登记类型标识 */
+export type AiDraftKind =
+  | 'meeting_bundle'
+  | 'supervision'
+  | 'change_request'
+  | 'unit_progress'
+  | 'dashboard_widget';
+
+/** 场景覆盖模型配置（多模态识图 / 看板编排） */
+export interface AiScenarioModelOverride {
+  enabled: boolean;
+  providerName: string;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+}
+
+/** 全局 Agent 运行护栏与安全红线 */
+export interface AiGuardrailsConfig {
+  /** 单轮对话最大 Tool 调用轮次（1~8） */
+  maxToolRounds: number;
+  /** 单次请求硬超时（毫秒） */
+  deadlineMs: number;
+  /** 历史保留轮数（2~20） */
+  maxHistoryTurns: number;
+  /** 单次最大附带图片数（1~5） */
+  maxImages: number;
+  /** 图片端侧压缩长边上限（px） */
+  imageMaxEdge: number;
+  /** PDF 文本提取最大页数 */
+  pdfMaxPages: number;
+  /** PDF 文本最大提取字符数 */
+  pdfMaxChars: number;
+  /** 确认提交幂等防重窗口（分钟） */
+  idempotentTtlMinutes: number;
+  /** 保护红线：禁止会话修改合同与月度结算入账（强制锁定 true） */
+  blockSensitiveWrites: boolean;
+}
+
+/** 项目级 Agent 业务配置（存放在 projects.settings_json.agent） */
+export interface ProjectAgentConfig {
+  /** 是否开启悬浮会话助手 */
+  chatEnabled: boolean;
+  /** 是否开启总览看板 Agent 编排 */
+  dashboardAgentEnabled: boolean;
+  /** 是否允许在会话中上传图片/PDF 识别填单 */
+  attachmentRecognitionEnabled: boolean;
+  /** 本项目开放的只读查数 Tool 列表 */
+  readTools: AgentReadToolKey[];
+  /** 本项目开放的两段式草稿登记类型 */
+  writableKinds: AiDraftKind[];
+  /** 项目专属口径补充提示词 */
+  projectPromptHint: string;
+  /** 悬浮助手空态快捷提问芯片 */
+  quickPrompts: string[];
+}
+
+/** 附件识别三态字段标记 */
+export interface AiExtractionMeta {
+  fromAttachment: boolean;
+  sourceNames: string[];
+  fieldStates: Record<string, 'recognized' | 'missing'>;
+}
+
+/** 两段式确认草稿卡片 */
+export interface AiDraftCard {
+  draftId: string;
+  clientRequestId: string;
+  kind: AiDraftKind;
+  title: string;
+  summary?: string;
+  data: Record<string, unknown>;
+  extractionMeta?: AiExtractionMeta | null;
+  status?: 'pending' | 'committed';
+  committedInfo?: { summary: string; jumpUrl?: string };
+}
+
+/** 模糊单元消歧候选按钮 */
+export interface AiCandidateItem {
+  id: string;
+  code: string;
+  name: string;
+  sectionCode: string;
+  currentStage: string;
+  targetStage?: string;
+}
+
+/** Tool 执行轨迹 */
+export interface AiToolTraceItem {
+  tool: string;
+  label: string;
+  ok: boolean;
+  summary: string;
+}
+
+/** 会话单条消息 */
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  attachments?: Array<{ id?: string; name: string; mimeType?: string }>;
+  drafts?: AiDraftCard[];
+  candidates?: AiCandidateItem[];
+  toolTrace?: AiToolTraceItem[];
+  createdAt: string;
+}
+
+/** 持久化会话记录 */
+export interface AiSessionRecord {
+  id: string;
+  projectId: string;
+  title: string;
+  messages: AiChatMessage[];
+  drafts: AiDraftCard[];
+  updatedAt: string;
 }

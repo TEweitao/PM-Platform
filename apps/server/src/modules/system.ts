@@ -71,31 +71,88 @@ export function registerSystemRoutes(app: FastifyInstance, ctx: AppContext): voi
 
     if (category === 'ai') {
       const ai = await ctx.configCenter.getConfig('ai');
-      if (!ai.enabled || !ai.baseUrl || !ai.apiKey) {
-        return { ok: true, data: { ok: false, message: '请先启用并填写 AI 网关地址与 API Key' } };
+      const body = (req.body || {}) as { target?: 'primary' | 'vision' | 'dashboard' };
+      const target = body.target || 'primary';
+      const override = target === 'vision' ? ai.visionModel : target === 'dashboard' ? ai.dashboardModel : null;
+      const baseUrl = override?.enabled && override.baseUrl ? override.baseUrl : ai.baseUrl;
+      const apiKey = override?.enabled && override.apiKey ? override.apiKey : ai.apiKey;
+      const model = override?.enabled && override.model ? override.model : ai.model;
+
+      if (!baseUrl || !apiKey) {
+        return { ok: true, data: { ok: false, message: `请先填写 [${target}] 网关 Base URL 与 API Key` } };
       }
+      const startMs = Date.now();
       try {
-        const res = await fetch(`${ai.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+        const res = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${ai.apiKey}` },
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
           body: JSON.stringify({
-            model: ai.model,
+            model,
             messages: [{ role: 'user', content: '请只回复 OK' }],
             max_tokens: 16,
           }),
-          signal: AbortSignal.timeout(ai.timeoutMs || 15000),
+          signal: AbortSignal.timeout(ai.timeoutMs || 20000),
         });
         const j = (await res.json()) as { choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } };
+        const cost = Date.now() - startMs;
         if (!res.ok) {
           return { ok: true, data: { ok: false, message: j.error?.message || `HTTP ${res.status}` } };
         }
-        return { ok: true, data: { ok: true, message: `AI 网关连通正常，模型响应: ${j.choices?.[0]?.message?.content || 'OK'}` } };
+        return {
+          ok: true,
+          data: {
+            ok: true,
+            message: `[${target}] 模型 ${model} 连通正常 (${cost}ms)，响应: ${j.choices?.[0]?.message?.content || 'OK'}`,
+          },
+        };
       } catch (err) {
         return { ok: true, data: { ok: false, message: (err as Error).message } };
       }
     }
 
     return reply.code(400).send({ ok: false, code: 'VALIDATION', msg: '该配置域暂不支持探针测试' });
+  });
+
+  /** Agent 调用统计监控与审计流水（仅超级管理员） */
+  app.get('/api/v1/system/ai-stats', async (req, reply) => {
+    const admin = await requireSuperAdmin(ctx, req, reply);
+    if (!admin) return;
+    const rows = await ctx.db.query<{
+      id: string;
+      project_id: string;
+      user_id: string;
+      scene: string;
+      mode: string;
+      model: string;
+      tools_json: string;
+      duration_ms: number;
+      ok: number;
+      error_msg: string;
+      created_at: string;
+    }>('SELECT * FROM ai_call_logs ORDER BY created_at DESC LIMIT 200');
+
+    const total = rows.length;
+    const okCount = rows.filter((r) => r.ok).length;
+    const llmCount = rows.filter((r) => r.mode === 'llm').length;
+    const avgDurationMs = total ? Math.round(rows.reduce((s, r) => s + Number(r.duration_ms || 0), 0) / total) : 0;
+
+    return {
+      ok: true,
+      data: {
+        summary: {
+          totalCalls: total,
+          successRate: total ? Math.round((okCount / total) * 100) : 100,
+          llmCalls: llmCount,
+          fallbackCalls: total - llmCount,
+          avgDurationMs,
+        },
+        logs: rows.slice(0, 100).map((r) => ({
+          ...r,
+          ok: Boolean(r.ok),
+          tools: JSON.parse(r.tools_json || '[]') as string[],
+        })),
+      },
+    };
   });
 
   /** 全局用户列表 */

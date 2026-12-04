@@ -194,6 +194,10 @@ async function removeExtApp(id: string) {
 
       <!-- AI Gateway -->
       <div v-else-if="activeTab === 'ai'" style="display: grid; gap: 12px">
+        <div class="card" style="background: var(--brand-weak-2); display: flex; justify-content: space-between; align-items: center">
+          <span style="font-size: 13px">模型路由、多模态识图、运行护栏及调用监控已收口至独立的「Agent 配置中心」。</span>
+          <RouterLink class="btn btn-sm btn-primary" to="/agent-config">前往 Agent 配置中心 →</RouterLink>
+        </div>
         <label><input v-model="configs.ai.enabled" type="checkbox" /> 启用外部 OpenAI 兼容 AI 网关（未启用时总览 Agent 自动使用本地智能规则）</label>
         <div class="grid-12" style="gap: 10px">
           <div class="col-6"><label class="field-label">供应商名称</label><input v-model="configs.ai.providerName" class="input" /></div>

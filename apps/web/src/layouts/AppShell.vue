@@ -7,6 +7,7 @@ import { computed, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAppStore } from '../stores/app';
 import type { ModuleKey } from '@pmp/shared';
+import AiChatDrawer from '../components/AiChatDrawer.vue';
 
 const store = useAppStore();
 const route = useRoute();
@@ -15,6 +16,11 @@ const router = useRouter();
 const collapsed = ref(localStorage.getItem('pmp_sidebar_collapsed') === '1');
 const mobileOpen = ref(false);
 const iframeApp = ref<{ name: string; url: string } | null>(null);
+const aiOpen = ref(false);
+const aiPendingDrafts = ref(0);
+const showAiAssistant = computed(
+  () => Boolean(projectId.value) && !route.path.includes('/notice/') && store.currentProject?.settings?.agent?.chatEnabled !== false,
+);
 
 const projectId = computed(() => String(route.params.projectId || store.currentProject?.id || ''));
 
@@ -122,6 +128,16 @@ function handleLogout() {
         <RouterLink
           v-if="store.user?.isSuperAdmin"
           class="nav-item"
+          :class="{ active: route.path === '/agent-config' }"
+          to="/agent-config"
+          @click="mobileOpen = false"
+        >
+          <span>🤖</span>
+          <span class="nav-label">Agent 配置中心</span>
+        </RouterLink>
+        <RouterLink
+          v-if="store.user?.isSuperAdmin"
+          class="nav-item"
           :class="{ active: route.path === '/system-admin' }"
           to="/system-admin"
           @click="mobileOpen = false"
@@ -175,6 +191,10 @@ function handleLogout() {
           </select>
         </div>
         <div class="topbar-right">
+          <button v-if="showAiAssistant" class="btn btn-sm btn-primary" @click="aiOpen = true">
+            ✨ AI 助手
+            <span v-if="aiPendingDrafts > 0" class="ai-badge">{{ aiPendingDrafts }}</span>
+          </button>
           <span class="tag tag-info">{{ store.user?.displayName }}</span>
           <button class="btn btn-sm" @click="handleLogout">退出</button>
         </div>
@@ -195,5 +215,23 @@ function handleLogout() {
         <iframe :src="iframeApp.url" style="flex: 1; border: none; width: 100%" />
       </div>
     </div>
+
+    <!-- 右下角 AI 助手悬浮入口与对话抽屉 -->
+    <button
+      v-if="showAiAssistant && !aiOpen"
+      class="ai-fab no-print"
+      title="打开工程 AI 助手"
+      @click="aiOpen = true"
+    >
+      ✨ AI
+      <span v-if="aiPendingDrafts > 0" class="ai-badge">{{ aiPendingDrafts }}</span>
+    </button>
+    <AiChatDrawer
+      v-if="showAiAssistant"
+      :project-id="projectId"
+      :open="aiOpen"
+      @close="aiOpen = false"
+      @pending-count="aiPendingDrafts = $event"
+    />
   </div>
 </template>

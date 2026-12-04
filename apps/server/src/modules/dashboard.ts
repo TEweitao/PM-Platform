@@ -402,8 +402,16 @@ export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): 
       [projectId],
     );
     const settings = JSON.parse(proj?.settings_json || '{}') as ProjectSettings;
+    if (settings.agent && settings.agent.dashboardAgentEnabled === false) {
+      return reply.code(403).send({ ok: false, code: 'PROJECT_AGENT_DISABLED', msg: '本项目已关闭总览看板 Agent 编排' });
+    }
     const unitLabel = settings.unitLabel || '作业单元';
     const aiCfg = await ctx.configCenter.getConfig('ai');
+    const startMs = Date.now();
+    const useDashOverride = Boolean(aiCfg.dashboardModel?.enabled && aiCfg.dashboardModel.model);
+    const targetBaseUrl = useDashOverride && aiCfg.dashboardModel.baseUrl ? aiCfg.dashboardModel.baseUrl : aiCfg.baseUrl;
+    const targetApiKey = useDashOverride && aiCfg.dashboardModel.apiKey ? aiCfg.dashboardModel.apiKey : aiCfg.apiKey;
+    const targetModel = useDashOverride ? aiCfg.dashboardModel.model : aiCfg.model;
 
     let engineMode: 'llm' | 'local_fallback' = 'local_fallback';
     let explanation = '已基于本地智能语义规则生成（支持自定义字段筛选分组与 9 类图形表达）。';
@@ -420,7 +428,7 @@ export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): 
       layout = buildLocalFallbackLayout(prompt, unitLabel);
     }
 
-    if (aiCfg.enabled && aiCfg.baseUrl && aiCfg.apiKey) {
+    if (aiCfg.enabled && targetBaseUrl && targetApiKey) {
       const customMeta = {
         unitFields: settings.unitFields || [],
         boqFields: settings.boqFields || [],
@@ -438,12 +446,12 @@ export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): 
       ].join('\n');
 
       try {
-        const res = await fetch(`${aiCfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+        const res = await fetch(`${targetBaseUrl.replace(/\/$/, '')}/chat/completions`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${aiCfg.apiKey}` },
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${targetApiKey}` },
           body: JSON.stringify({
-            model: aiCfg.model,
-            temperature: 0.2,
+            model: targetModel,
+            temperature: aiCfg.temperature ?? 0.2,
             messages: [
               { role: 'system', content: systemPrompt },
               {
@@ -480,6 +488,25 @@ export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): 
       } catch {
         // AI 网关异常时自动安全降级至本地规则引擎
       }
+    }
+
+    try {
+      await ctx.db.run(
+        `INSERT INTO ai_call_logs (id, project_id, user_id, scene, mode, model, tools_json, duration_ms, ok, error_msg, created_at)
+         VALUES (?, ?, ?, 'dashboard_compose', ?, ?, ?, ?, 1, '', ?)`,
+        [
+          crypto.randomUUID(),
+          projectId,
+          auth.user.id,
+          engineMode,
+          engineMode === 'llm' ? targetModel : 'local-rules',
+          JSON.stringify([composeMode]),
+          Date.now() - startMs,
+          nowTimestamp(),
+        ],
+      );
+    } catch {
+      // 忽略监控写入异常
     }
 
     await writeAuditLog(ctx.db, {

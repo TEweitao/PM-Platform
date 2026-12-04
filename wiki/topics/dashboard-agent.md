@@ -9,5 +9,10 @@
 
 ## 2. 双模式 Agent 编排流程
 - 接口：`POST /api/v1/projects/:projectId/dashboards/agent-compose`（支持 `mode: 'add_widget' | 'replace_layout'`）
-- 启用 AI 网关时：携带项目真实的 `unitFields`、`boqFields` 与 `QUERY_ENTITY_CATALOG` 请求 LLM 生成结构化 `query + visual`；
-- 未启用或超时时：自动走 `buildLocalFallbackWidget` / `buildLocalFallbackLayout` 本地规则引擎，确保零外部依赖下依然能按自然语言新建自定义卡片与整页布局。
+- 启用 AI 网关时：优先路由 `dashboardModel` 覆盖模型或主模型，携带项目真实自定义字段生成结构化 `query + visual`；
+- 未启用或超时时：自动走 `buildLocalFallbackWidget` / `buildLocalFallbackLayout` 本地规则引擎。
+
+## 3. 全平台 Agent 会话助手（查数 + 两段式登记）
+- 后端模块：`apps/server/src/modules/ai-tools.ts` + `ai-assistant.ts`；前端抽屉：`AiChatDrawer.vue`。
+- 严格按照「项目 `settings.agent` ∩ 用户 RBAC ∩ 标段 `sectionScopes`」动态收缩 6 大只读 Tool 与 5 大草稿 Tool；所有登记通过 `/ai/commit` 绕过大模型实现 10 分钟幂等防重与二次校验落库。
+- 支持多会话持久化（`ai_sessions` + `localStorage` 草稿快照）、图片端侧压缩与附件识别三态视觉反馈框（`recognized` / `missing` / 人工修改消色）。

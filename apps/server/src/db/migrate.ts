@@ -344,6 +344,33 @@ const DDL_STATEMENTS = [
     created_at TEXT NOT NULL
   )`,
 
+  // 23. AI 会话历史与草稿持久化表
+  `CREATE TABLE IF NOT EXISTS ai_sessions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    messages_json TEXT NOT NULL DEFAULT '[]',
+    drafts_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+
+  // 24. Agent 调用监控与审计流水表
+  `CREATE TABLE IF NOT EXISTS ai_call_logs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT DEFAULT '',
+    user_id TEXT NOT NULL,
+    scene TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    model TEXT DEFAULT '',
+    tools_json TEXT NOT NULL DEFAULT '[]',
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    ok INTEGER NOT NULL DEFAULT 1,
+    error_msg TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+  )`,
+
   // 关键高频查询索引
   `CREATE INDEX IF NOT EXISTS idx_sections_proj ON sections(project_id)`,
   `CREATE INDEX IF NOT EXISTS idx_units_proj_sec ON work_units(project_id, section_id)`,
@@ -351,6 +378,8 @@ const DDL_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_ledger_proj_type ON ledger_records(project_id, resource_type)`,
   `CREATE INDEX IF NOT EXISTS idx_attach_proj_biz ON attachments(project_id, biz_type, biz_id)`,
   `CREATE INDEX IF NOT EXISTS idx_audit_proj_time ON audit_logs(project_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_ai_sessions_user ON ai_sessions(project_id, user_id, updated_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_ai_logs_time ON ai_call_logs(created_at)`,
 ];
 
 /**

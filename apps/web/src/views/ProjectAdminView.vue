@@ -6,8 +6,11 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import {
+  AGENT_READ_TOOLS,
+  AGENT_WRITABLE_KINDS,
   ALL_MODULE_KEYS,
   PROJECT_ROLE_LABELS,
+  createDefaultProjectAgentConfig,
   type ModuleKey,
   type ProjectRoleCode,
   type ProjectSettings,
@@ -20,7 +23,7 @@ const route = useRoute();
 const store = useAppStore();
 const projectId = computed(() => String(route.params.projectId));
 
-const activeTab = ref<'settings' | 'members' | 'rbac' | 'clauses' | 'health'>('settings');
+const activeTab = ref<'settings' | 'agent' | 'members' | 'rbac' | 'clauses' | 'health'>('settings');
 const settingsDraft = ref<ProjectSettings | null>(null);
 const members = ref<Array<{ id: string; userId: string; username: string; displayName: string; roleCode: ProjectRoleCode; sectionScopes: string[] }>>([]);
 const allUsers = ref<Array<{ id: string; username: string; displayName: string }>>([]);
@@ -40,6 +43,9 @@ const newClause = reactive({ clauseNo: '', title: '', content: '', penaltyStanda
 async function loadAll() {
   if (store.currentProject) {
     settingsDraft.value = structuredClone(store.currentProject.settings);
+    if (!settingsDraft.value.agent) {
+      settingsDraft.value.agent = createDefaultProjectAgentConfig();
+    }
   }
   const [mRes, uRes, sRes, pRes, cRes, hRes] = await Promise.all([
     apiRequest<typeof members.value>(`/api/v1/projects/${projectId.value}/members`),
@@ -105,6 +111,7 @@ async function addClause() {
   <div class="card" style="display: grid; gap: 14px">
     <div class="tabs">
       <button class="tab-btn" :class="{ active: activeTab === 'settings' }" @click="activeTab = 'settings'">字段与规则配置</button>
+      <button class="tab-btn" :class="{ active: activeTab === 'agent' }" @click="activeTab = 'agent'">🤖 Agent 业务配置</button>
       <button class="tab-btn" :class="{ active: activeTab === 'members' }" @click="activeTab = 'members'">成员与标段授权</button>
       <button class="tab-btn" :class="{ active: activeTab === 'rbac' }" @click="activeTab = 'rbac'">角色权限矩阵</button>
       <button class="tab-btn" :class="{ active: activeTab === 'clauses' }" @click="activeTab = 'clauses'">合同条款库</button>
@@ -122,6 +129,61 @@ async function addClause() {
       <FieldConfigEditor v-model="settingsDraft.unitFields" :title="`${settingsDraft.unitLabel}扩展字段`" />
       <div style="display: flex; justify-content: flex-end">
         <button class="btn btn-primary" @click="saveSettings">保存项目配置</button>
+      </div>
+    </div>
+
+    <!-- 1.5 本项目 Agent 业务配置 -->
+    <div v-else-if="activeTab === 'agent' && settingsDraft?.agent" style="display: grid; gap: 14px">
+      <div class="card" style="background: var(--fill-2); display: flex; flex-wrap: wrap; gap: 18px">
+        <label><input v-model="settingsDraft.agent.chatEnabled" type="checkbox" /> 启用本项目悬浮 AI 助手</label>
+        <label><input v-model="settingsDraft.agent.dashboardAgentEnabled" type="checkbox" /> 启用本项目总览看板 Agent 编排</label>
+        <label><input v-model="settingsDraft.agent.attachmentRecognitionEnabled" type="checkbox" /> 启用图片/PDF 附件识别填单</label>
+      </div>
+
+      <div class="grid-12" style="gap: 14px">
+        <div class="card col-6" style="background: var(--fill-2)">
+          <h4 class="card-title" style="margin-bottom: 10px">允许查数能力范围（运行时与用户 RBAC 取交集）</h4>
+          <div style="display: grid; gap: 8px; font-size: 13px">
+            <label v-for="t in AGENT_READ_TOOLS" :key="t.key">
+              <input v-model="settingsDraft.agent.readTools" type="checkbox" :value="t.key" />
+              <strong> {{ t.label }}</strong>
+              <span style="color: var(--muted); font-size: 12px"> — {{ t.desc }}</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="card col-6" style="background: var(--fill-2)">
+          <h4 class="card-title" style="margin-bottom: 10px">允许起草登记类型（均需人工确认提交）</h4>
+          <div style="display: grid; gap: 8px; font-size: 13px">
+            <label v-for="w in AGENT_WRITABLE_KINDS" :key="w.key">
+              <input v-model="settingsDraft.agent.writableKinds" type="checkbox" :value="w.key" />
+              <strong> {{ w.label }}</strong>
+              <span style="color: var(--muted); font-size: 12px"> — {{ w.desc }}</span>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <label class="field-label">本项目专属口径提示词（注入本项目对话上下文）</label>
+        <textarea v-model="settingsDraft.agent.projectPromptHint" class="textarea" rows="3" placeholder="例如：本项目一标段负责土建管网，登记变更时需注明是否涉及管线迁改。" />
+      </div>
+
+      <div>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px">
+          <label class="field-label" style="margin: 0">本项目快捷提问芯片列表</label>
+          <button type="button" class="btn btn-sm" @click="settingsDraft.agent.quickPrompts.push('请输入常用提问指令')">+ 添加快捷提问</button>
+        </div>
+        <div style="display: grid; gap: 6px">
+          <div v-for="(_, idx) in settingsDraft.agent.quickPrompts" :key="idx" style="display: flex; gap: 8px">
+            <input v-model="settingsDraft.agent.quickPrompts[idx]" class="input" />
+            <button type="button" class="btn btn-sm btn-danger" @click="settingsDraft.agent.quickPrompts.splice(idx, 1)">删</button>
+          </div>
+        </div>
+      </div>
+
+      <div style="display: flex; justify-content: flex-end">
+        <button class="btn btn-primary" @click="saveSettings">保存项目 Agent 配置</button>
       </div>
     </div>
 

@@ -4,9 +4,12 @@
  */
 
 import type {
+  AgentReadToolKey,
+  AiDraftKind,
   CustomFieldDef,
   DashboardLayout,
   ModuleKey,
+  ProjectAgentConfig,
   ProjectRoleCode,
   ProjectSettings,
 } from './types.js';
@@ -81,6 +84,62 @@ export function createDefaultProjectSettings(): ProjectSettings {
     },
     milestonePercents: [25, 50, 75, 100],
     enabledModules: ['dashboard', 'boq', 'ledger', 'milestones', 'progress', 'settlement', 'notice', 'admin'],
+    agent: createDefaultProjectAgentConfig(),
+  };
+}
+
+/* ======================== Agent 默认配置与预设字典 ======================== */
+
+/** 常见 OpenAI 兼容供应商预设 */
+export const AI_PROVIDER_PRESETS = [
+  { id: 'deepseek', name: 'DeepSeek 官方 API', baseUrl: 'https://api.deepseek.com/v1', models: ['deepseek-chat', 'deepseek-reasoner'] },
+  { id: 'dashscope', name: '阿里云百炼 (通义千问)', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', models: ['qwen-plus', 'qwen-vl-max', 'qwen-turbo'] },
+  { id: 'siliconflow', name: '硅基流动 SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1', models: ['deepseek-ai/DeepSeek-V3', 'Qwen/Qwen2.5-VL-72B-Instruct'] },
+  { id: 'openai', name: 'OpenAI 官方接口', baseUrl: 'https://api.openai.com/v1', models: ['gpt-4o-mini', 'gpt-4o'] },
+  { id: 'custom', name: '自定义 OpenAI 兼容网关', baseUrl: '', models: [] },
+] as const;
+
+/** 6 类只读查数 Tool 元数据 */
+export const AGENT_READ_TOOLS: Array<{ key: AgentReadToolKey; label: string; desc: string }> = [
+  { key: 'search_units', label: '作业单元检索与自定义字段查询', desc: '按编码、名称、标段或扩展字段检索作业单元' },
+  { key: 'query_boq', label: '工程量清单与造价查询', desc: '查询清单字典、标段基线及单元工程量构成' },
+  { key: 'query_progress_and_alerts', label: '进度统计、里程碑与到期预警', desc: '汇总项目完工率、里程碑达成及保函/许可到期预警' },
+  { key: 'query_ledger', label: '9 类业务台账与工程变更查询', desc: '检索合同、变更、保函、许可、会议、待办与监理记录' },
+  { key: 'query_settlement', label: '月度结算与预付款周转查询', desc: '查询已入账月结台账、预付款余额与待结算产值预估' },
+  { key: 'query_health', label: '跨表数据健康体检', desc: '查看 100 分制健康评分与勾稽异常（仅全标段管理员）' },
+];
+
+/** 5 类两段式可起草登记类型元数据 */
+export const AGENT_WRITABLE_KINDS: Array<{ key: AiDraftKind; label: string; desc: string }> = [
+  { key: 'meeting_bundle', label: '会议纪要 + 决议待办拆解', desc: '一次拆解会议主记录与多条决议待办草稿' },
+  { key: 'supervision', label: '监理 / 违约工作记录', desc: '起草巡视、旁站、监理通知或引用条款的违约记录' },
+  { key: 'change_request', label: '工程变更申请', desc: '起草变更申请及估算增减额进入待审批流程' },
+  { key: 'unit_progress', label: '作业单元阶段推进', desc: '支持模糊名称消歧后单向推进施工阶段' },
+  { key: 'dashboard_widget', label: '总览自定义看板卡片', desc: '对话生成新卡片并确认追加到总览驾驶舱' },
+];
+
+/** 创建项目默认 Agent 业务配置 */
+export function createDefaultProjectAgentConfig(): ProjectAgentConfig {
+  return {
+    chatEnabled: true,
+    dashboardAgentEnabled: true,
+    attachmentRecognitionEnabled: true,
+    readTools: [
+      'search_units',
+      'query_boq',
+      'query_progress_and_alerts',
+      'query_ledger',
+      'query_settlement',
+      'query_health',
+    ],
+    writableKinds: ['meeting_bundle', 'supervision', 'change_request', 'unit_progress', 'dashboard_widget'],
+    projectPromptHint: '',
+    quickPrompts: [
+      '目前项目整体完工率是多少？有哪些临期或逾期预警？',
+      '查看各标段预付款抵扣情况与待结算预估',
+      '帮我登记今天开的标段协调会，确定两项待办事项',
+      '按施工片区统计估算造价，生成纵向柱状图卡片',
+    ],
   };
 }
 

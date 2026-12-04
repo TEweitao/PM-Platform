@@ -629,4 +629,189 @@ describe('PM-Platform 核心闭环集成测试', () => {
     expect(newW.query.groupBy).toBe('extra:zone_area');
     expect(newW.query.metric).toBe('sum');
   });
+
+  it('10. 两层 Agent 配置中心(双密钥加密防覆盖)、能力动态收缩与调用监控', async () => {
+    // 1) 保存主模型与多模态识图覆盖模型双密钥
+    const putAi = await appCtx.app.inject({
+      method: 'PUT',
+      url: '/api/v1/system/configs/ai',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        enabled: false,
+        localFallbackEnabled: true,
+        providerPreset: 'deepseek',
+        baseUrl: 'https://api.deepseek.com/v1',
+        model: 'deepseek-chat',
+        apiKey: 'sk_primary_secret_123456',
+        visionModel: {
+          enabled: true,
+          providerName: '视觉模型',
+          baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+          model: 'qwen-vl-max',
+          apiKey: 'sk_vision_secret_789012',
+        },
+        guardrails: { blockSensitiveWrites: false }, // 测试服务端强制锁定保护红线
+      },
+    });
+    expect(putAi.statusCode).toBe(200);
+    expect(putAi.json().data.apiKey).toContain('****');
+    expect(putAi.json().data.visionModel.apiKey).toContain('****');
+    expect(putAi.json().data.guardrails.blockSensitiveWrites).toBe(true);
+
+    // 验证用掩码提交更新其他字段时，原双密钥不被覆盖
+    await appCtx.app.inject({
+      method: 'PUT',
+      url: '/api/v1/system/configs/ai',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        assistantName: '工程管家',
+        apiKey: putAi.json().data.apiKey,
+        visionModel: { enabled: true, apiKey: putAi.json().data.visionModel.apiKey },
+      },
+    });
+    const fullAi = await appCtx.ctx.configCenter.getConfig('ai');
+    expect(fullAi.apiKey).toBe('sk_primary_secret_123456');
+    expect(fullAi.visionModel.apiKey).toBe('sk_vision_secret_789012');
+
+    // 2) 项目级 Agent 业务配置收缩验证
+    const seedRes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/projects/demo-seed',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {},
+    });
+    const demoId = seedRes.json().data.id as string;
+
+    const stRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${demoId}/ai/status`,
+      headers: { authorization: `Bearer ${limitedToken}` },
+    });
+    expect(stRes.statusCode).toBe(200);
+    // limitedToken 为 contractor_pm 角色且标段受限：不可起草监理记录(supervision)，也不可查看 query_health
+    expect(stRes.json().data.writableKinds).not.toContain('supervision');
+    expect(stRes.json().data.readTools).not.toContain('query_health');
+
+    // 3) AI 调用监控统计接口
+    const statsRes = await appCtx.app.inject({
+      method: 'GET',
+      url: '/api/v1/system/ai-stats',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(statsRes.statusCode).toBe(200);
+    expect(statsRes.json().data.summary.totalCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it('11. Agent 会话查数、模糊单元消歧、三态草稿、两段式幂等落库与多会话管理', async () => {
+    const seedRes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/projects/demo-seed',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {},
+    });
+    const demoId = seedRes.json().data.id as string;
+
+    // 1) 自然语言查数（未配外部 Key 走本地兜底）
+    const chatQuery = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/ai/chat`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { message: '目前项目整体完工率是多少？有哪些到期预警？' },
+    });
+    expect(chatQuery.statusCode).toBe(200);
+    expect(chatQuery.json().data.mode).toBe('local_fallback');
+    expect(chatQuery.json().data.reply).toContain('完工进度');
+
+    // 2) 模糊单元消歧（搜索 “B区” 命中多个作业区段，返回 candidates 按钮）
+    const chatAmb = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/ai/chat`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { message: '把 B区 推进到 已完工' },
+    });
+    expect(chatAmb.statusCode).toBe(200);
+    expect(chatAmb.json().data.candidates.length).toBeGreaterThan(1);
+
+    // 3) 携带附件触发会议+待办草稿并验证三态标记
+    const chatDraft = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/ai/chat`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        message: '今天开了施工协调会',
+        attachments: [{ name: '会议通知.txt', textContent: '主题：管网协调会' }],
+      },
+    });
+    expect(chatDraft.statusCode).toBe(200);
+    const draft = chatDraft.json().data.drafts[0];
+    expect(draft.kind).toBe('meeting_bundle');
+    expect(draft.extractionMeta.fromAttachment).toBe(true);
+    expect(draft.extractionMeta.fieldStates.meetingTitle).toBe('recognized');
+    expect(draft.extractionMeta.fieldStates.meetingDate).toBe('missing');
+
+    // 4) 确定性落库 + 幂等防重测试
+    const commit1 = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/ai/commit`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        clientRequestId: draft.clientRequestId,
+        kind: draft.kind,
+        data: {
+          meetingTitle: '管网施工协调会',
+          meetingDate: '2026-12-04',
+          sectionCode: 'S01',
+          actions: [{ title: '核对管道交底资料', assignee: '张工', dueDate: '2026-12-10' }],
+        },
+      },
+    });
+    expect(commit1.statusCode).toBe(200);
+    expect(commit1.json().data.createdIds.length).toBe(2);
+
+    const commitReplay = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/ai/commit`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        clientRequestId: draft.clientRequestId,
+        kind: draft.kind,
+        data: { meetingTitle: '管网施工协调会', actions: [] },
+      },
+    });
+    expect(commitReplay.statusCode).toBe(200);
+    expect(commitReplay.json().data.idempotentReplay).toBe(true);
+
+    // 5) 标段受限账号（仅授权 S02）尝试提交 S01 草稿必须返回 403
+    const forbiddenCommit = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/ai/commit`,
+      headers: { authorization: `Bearer ${limitedToken}` },
+      payload: {
+        clientRequestId: 'req_forbidden_1',
+        kind: 'meeting_bundle',
+        data: { meetingTitle: '越权会议', sectionCode: 'S01', actions: [] },
+      },
+    });
+    expect(forbiddenCommit.statusCode).toBe(403);
+
+    // 6) 多会话保存、查询与删除
+    const sesSave = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/ai/sessions`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { id: 'ses_test_1', title: '协调会讨论', messages: [], drafts: [] },
+    });
+    expect(sesSave.statusCode).toBe(200);
+    const sesList = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${demoId}/ai/sessions`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(sesList.json().data.some((s: { id: string }) => s.id === 'ses_test_1')).toBe(true);
+    await appCtx.app.inject({
+      method: 'DELETE',
+      url: `/api/v1/projects/${demoId}/ai/sessions/ses_test_1`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+  });
 });

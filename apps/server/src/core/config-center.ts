@@ -6,7 +6,7 @@
 
 import type { DbClient } from '../db/client.js';
 import { nowTimestamp } from '../db/client.js';
-import type { SystemConfigCategory } from '@pmp/shared';
+import type { AiGuardrailsConfig, AiScenarioModelOverride, SystemConfigCategory } from '@pmp/shared';
 import { decryptText, encryptText, maskSecret } from './crypto.js';
 
 export interface BrandConfig {
@@ -59,11 +59,26 @@ export interface NotifyConfig {
 
 export interface AiGatewayConfig {
   enabled: boolean;
+  /** 未配置外部 Key 时是否启用内置本地规则引擎兜底 */
+  localFallbackEnabled: boolean;
+  providerPreset: string;
   providerName: string;
   baseUrl: string;
   model: string;
   apiKey: string;
+  temperature: number;
+  maxTokens: number;
   timeoutMs: number;
+  /** 可选场景覆盖：多模态识图模型 */
+  visionModel: AiScenarioModelOverride;
+  /** 可选场景覆盖：总览看板编排模型 */
+  dashboardModel: AiScenarioModelOverride;
+  /** 全局运行护栏与安全红线 */
+  guardrails: AiGuardrailsConfig;
+  /** 助手名称与回复风格 */
+  assistantName: string;
+  replyStyle: 'concise' | 'detailed' | 'mobile_compact';
+  globalSystemPrompt: string;
 }
 
 export interface ConfigMap {
@@ -123,11 +138,43 @@ function defaultConfigs(): ConfigMap {
     },
     ai: {
       enabled: Boolean(process.env.AI_API_KEY && process.env.AI_BASE_URL),
+      localFallbackEnabled: true,
+      providerPreset: 'custom',
       providerName: 'OpenAI 兼容网关',
       baseUrl: process.env.AI_BASE_URL || '',
       model: process.env.AI_MODEL || 'gpt-4o-mini',
       apiKey: process.env.AI_API_KEY || '',
-      timeoutMs: 35000,
+      temperature: 0.2,
+      maxTokens: 4096,
+      timeoutMs: 45000,
+      visionModel: {
+        enabled: false,
+        providerName: '跟随主模型',
+        baseUrl: '',
+        model: '',
+        apiKey: '',
+      },
+      dashboardModel: {
+        enabled: false,
+        providerName: '跟随主模型',
+        baseUrl: '',
+        model: '',
+        apiKey: '',
+      },
+      guardrails: {
+        maxToolRounds: 4,
+        deadlineMs: 55000,
+        maxHistoryTurns: 8,
+        maxImages: 3,
+        imageMaxEdge: 1280,
+        pdfMaxPages: 5,
+        pdfMaxChars: 6000,
+        idempotentTtlMinutes: 10,
+        blockSensitiveWrites: true,
+      },
+      assistantName: '工程项目 AI 助手',
+      replyStyle: 'concise',
+      globalSystemPrompt: '',
     },
   };
 }
@@ -160,7 +207,11 @@ function splitSecrets<T extends SystemConfigCategory>(category: T, full: ConfigM
   } else if (category === 'ai') {
     const ai = pub as unknown as AiGatewayConfig;
     secrets.apiKey = ai.apiKey;
+    secrets.visionApiKey = ai.visionModel?.apiKey || '';
+    secrets.dashboardApiKey = ai.dashboardModel?.apiKey || '';
     ai.apiKey = '';
+    if (ai.visionModel) ai.visionModel.apiKey = '';
+    if (ai.dashboardModel) ai.dashboardModel.apiKey = '';
   }
 
   return { pub, secrets };
@@ -189,6 +240,8 @@ function mergeSecrets<T extends SystemConfigCategory>(
   } else if (category === 'ai') {
     const ai = out as AiGatewayConfig;
     if (secrets.apiKey) ai.apiKey = secrets.apiKey;
+    if (secrets.visionApiKey && ai.visionModel) ai.visionModel.apiKey = secrets.visionApiKey;
+    if (secrets.dashboardApiKey && ai.dashboardModel) ai.dashboardModel.apiKey = secrets.dashboardApiKey;
   }
   return out;
 }
@@ -274,6 +327,14 @@ export class ConfigCenterService {
       const n = merged as AiGatewayConfig;
       const o = current as AiGatewayConfig;
       n.apiKey = restoreIfMasked(n.apiKey, o.apiKey);
+      if (n.visionModel && o.visionModel) {
+        n.visionModel.apiKey = restoreIfMasked(n.visionModel.apiKey, o.visionModel.apiKey);
+      }
+      if (n.dashboardModel && o.dashboardModel) {
+        n.dashboardModel.apiKey = restoreIfMasked(n.dashboardModel.apiKey, o.dashboardModel.apiKey);
+      }
+      // 安全红线强制锁定，不允许通过配置接口关闭敏感写入拦截
+      if (n.guardrails) n.guardrails.blockSensitiveWrites = true;
     }
 
     const { pub, secrets } = splitSecrets(category, merged);
@@ -316,6 +377,8 @@ export class ConfigCenterService {
     } else if (category === 'ai') {
       const ai = cfg as AiGatewayConfig;
       ai.apiKey = maskSecret(ai.apiKey);
+      if (ai.visionModel) ai.visionModel.apiKey = maskSecret(ai.visionModel.apiKey);
+      if (ai.dashboardModel) ai.dashboardModel.apiKey = maskSecret(ai.dashboardModel.apiKey);
     }
     return cfg;
   }

@@ -16,6 +16,7 @@ import SettlementView from './views/SettlementView.vue';
 import NoticePrintView from './views/NoticePrintView.vue';
 import ProjectAdminView from './views/ProjectAdminView.vue';
 import SystemAdminView from './views/SystemAdminView.vue';
+import AgentConfigView from './views/AgentConfigView.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -23,6 +24,7 @@ export const router = createRouter({
     { path: '/setup', component: SetupView, meta: { public: true, noShell: true } },
     { path: '/login', component: LoginView, meta: { public: true, noShell: true } },
     { path: '/projects', component: ProjectsView },
+    { path: '/agent-config', component: AgentConfigView },
     { path: '/system-admin', component: SystemAdminView },
     { path: '/p/:projectId/dashboard', component: DashboardView },
     { path: '/p/:projectId/boq', component: BoqView },

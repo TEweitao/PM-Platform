@@ -528,3 +528,46 @@ table.data-table {
     padding: 0 !important;
   }
 }
+
+/* AI 助手悬浮球与附件识别三态反馈框 */
+.ai-fab {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 60;
+  padding: 10px 16px;
+  border-radius: 99px;
+  border: none;
+  background: linear-gradient(135deg, var(--brand) 0%, #3b82f6 100%);
+  color: #fff;
+  font-weight: 600;
+  font-size: 13px;
+  box-shadow: var(--sh-2);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ai-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--err);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.field-recognized {
+  border-color: var(--ok) !important;
+  background: var(--ok-weak) !important;
+}
+
+.field-missing {
+  border-color: var(--err) !important;
+  background: var(--err-weak) !important;
+}
