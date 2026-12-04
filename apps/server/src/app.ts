@@ -75,10 +75,15 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{ app: Fasti
   const staticRoot = fs.existsSync(candidateWebDir) ? candidateWebDir : fs.existsSync(altWebDir) ? altWebDir : '';
 
   if (staticRoot) {
-    await app.register(fastifyStatic, { root: staticRoot, wildcard: false });
+    await app.register(fastifyStatic, { root: staticRoot, wildcard: true });
     app.setNotFoundHandler((req, reply) => {
       if (req.url.startsWith('/api/')) {
         return reply.code(404).send({ ok: false, code: 'NOT_FOUND', msg: '接口不存在' });
+      }
+      const cleanPath = req.url.split('?')[0];
+      // 静态资源缺失返回 404，防止浏览器把 HTML 当作 JS/CSS 加载导致白屏
+      if (cleanPath.startsWith('/assets/') || /\.[a-zA-Z0-9]+$/.test(cleanPath)) {
+        return reply.code(404).send({ ok: false, code: 'ASSET_NOT_FOUND', msg: '静态资源不存在' });
       }
       return reply.sendFile('index.html');
     });
