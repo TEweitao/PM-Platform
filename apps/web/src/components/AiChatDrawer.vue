@@ -6,7 +6,7 @@
  * - 支持图片压缩与文本/PDF 附件上传识别，并渲染三态视觉核对框（recognized 浅绿 / missing 浅红 / 人工手改消色）；
  * - 支持作业单元消歧按钮、可编辑确认卡片与 /ai/commit 幂等落库。
  */
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type {
   AiCandidateItem,
@@ -18,6 +18,7 @@ import type {
 } from '@pmp/shared';
 import { apiRequest, apiUpload } from '../api/client';
 import { useAppStore } from '../stores/app';
+import { renderMarkdown } from '../utils/markdown';
 
 const props = defineProps<{
   projectId: string;
@@ -120,12 +121,25 @@ async function loadStatusAndSessions() {
   sessions.value = sesRes;
 }
 
+const bodyRef = ref<HTMLElement | null>(null);
+
+/** 滚动对话区到底部，确保新消息和回复及时可见 */
+async function scrollToBottom(): Promise<void> {
+  await nextTick();
+  if (bodyRef.value) {
+    bodyRef.value.scrollTop = bodyRef.value.scrollHeight;
+  }
+}
+
 onMounted(loadStatusAndSessions);
 watch(() => props.projectId, loadStatusAndSessions);
 watch(
   () => props.open,
-  (val) => {
-    if (val) loadStatusAndSessions();
+  async (val) => {
+    if (val) {
+      await loadStatusAndSessions();
+      await scrollToBottom();
+    }
   },
 );
 
@@ -236,6 +250,7 @@ async function sendMessage(overrideText?: string) {
     createdAt: new Date().toISOString(),
   };
   messages.value.push(userMsg);
+  await scrollToBottom();
   const attsToSend = [...pendingAttachments.value];
   if (!overrideText) inputText.value = '';
   pendingAttachments.value = [];
@@ -273,6 +288,7 @@ async function sendMessage(overrideText?: string) {
       toolTrace: res.toolTrace,
       createdAt: new Date().toISOString(),
     });
+    await scrollToBottom();
     await syncCurrentSession();
   } catch (err) {
     messages.value.push({
@@ -281,6 +297,7 @@ async function sendMessage(overrideText?: string) {
       content: `处理失败：${(err as Error).message}`,
       createdAt: new Date().toISOString(),
     });
+    await scrollToBottom();
   } finally {
     sending.value = false;
   }
@@ -386,7 +403,7 @@ function removeDraft(draftId: string) {
         </div>
       </div>
 
-      <div class="drawer-body" style="display: flex; flex-direction: column; gap: 12px">
+      <div ref="bodyRef" class="drawer-body" style="display: flex; flex-direction: column; gap: 12px">
         <!-- 空态：展示当前用户可用能力与项目快捷提问芯片 -->
         <div v-if="messages.length === 0 && drafts.length === 0" class="card" style="background: var(--fill-2); display: grid; gap: 10px">
           <div style="font-size: 13px; font-weight: 600">已为您开通的当前项目能力</div>
@@ -413,16 +430,19 @@ function removeDraft(draftId: string) {
             :style="{
               alignSelf: m.role === 'user' ? 'end' : 'start',
               marginLeft: m.role === 'user' ? '48px' : '0',
-              marginRight: m.role === 'assistant' ? '24px' : '0',
+              marginRight: m.role === 'assistant' ? '12px' : '0',
               background: m.role === 'user' ? 'var(--brand)' : 'var(--fill-2)',
               color: m.role === 'user' ? '#fff' : 'var(--text)',
               padding: '10px 12px',
               borderRadius: '10px',
               fontSize: '13px',
-              whiteSpace: 'pre-wrap',
+              whiteSpace: m.role === 'user' ? 'pre-wrap' : 'normal',
+              maxWidth: m.role === 'assistant' ? '100%' : undefined,
+              overflowX: m.role === 'assistant' ? 'auto' : undefined,
             }"
           >
-            {{ m.content }}
+            <div v-if="m.role === 'assistant'" class="md-body" v-html="renderMarkdown(m.content)" />
+            <template v-else>{{ m.content }}</template>
             <div v-if="m.attachments?.length" style="margin-top: 6px; font-size: 11px; opacity: 0.85">
               📎 {{ m.attachments.map((a) => a.name).join('、') }}
             </div>
@@ -619,18 +639,18 @@ function removeDraft(draftId: string) {
       </div>
 
       <!-- 底部输入区 -->
-      <div class="drawer-foot" style="display: grid; gap: 8px">
+      <div class="drawer-foot ai-composer">
         <div v-if="pendingAttachments.length" style="display: flex; flex-wrap: wrap; gap: 6px">
           <span v-for="(a, idx) in pendingAttachments" :key="idx" class="tag tag-info">
             📎 {{ a.name }}
             <a href="javascript:void(0)" style="margin-left: 4px; color: inherit" @click="pendingAttachments.splice(idx, 1)">✕</a>
           </span>
         </div>
-        <div style="display: flex; gap: 8px; align-items: center">
+        <div class="ai-composer-row">
           <label
             v-if="status?.projectAgent?.attachmentRecognitionEnabled !== false"
             class="btn btn-sm"
-            style="cursor: pointer; border-radius: 99px; width: 34px; height: 34px; padding: 0"
+            style="cursor: pointer; border-radius: 99px; width: 36px; height: 36px; padding: 0; flex-shrink: 0"
             title="上传图片、会议通知或PDF附件"
           >
             +
@@ -639,10 +659,11 @@ function removeDraft(draftId: string) {
           <input
             v-model="inputText"
             class="input"
+            style="flex: 1; min-width: 0"
             placeholder="提问查数，或说“登记今天协调会/把某区段推进到已完工”..."
             @keyup.enter="sendMessage()"
           />
-          <button class="btn btn-primary" :disabled="sending" @click="sendMessage()">
+          <button class="btn btn-primary ai-send-btn" :disabled="sending" @click="sendMessage()">
             {{ sending ? '思考中...' : '发送' }}
           </button>
         </div>

@@ -571,3 +571,151 @@ table.data-table {
   border-color: var(--err) !important;
   background: var(--err-weak) !important;
 }
+
+/* AI 助手底部输入区：覆盖 .drawer-foot 默认 flex-end 对齐，确保输入框占满剩余宽度且按钮不折行 */
+.drawer-foot.ai-composer {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+}
+
+.ai-composer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.ai-send-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+  height: 36px;
+}
+
+/* AI 助手消息 Markdown 排版与表格容器 */
+.md-body {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.md-body > *:first-child {
+  margin-top: 0;
+}
+
+.md-body > *:last-child {
+  margin-bottom: 0;
+}
+
+.md-body h1,
+.md-body h2,
+.md-body h3,
+.md-body h4 {
+  margin: 12px 0 6px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.md-body h1 {
+  font-size: 15px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.md-body h2 {
+  font-size: 14px;
+}
+
+.md-body h3,
+.md-body h4 {
+  font-size: 13px;
+}
+
+.md-body p {
+  margin: 6px 0;
+}
+
+.md-body ul,
+.md-body ol {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+
+.md-body li {
+  margin: 3px 0;
+}
+
+.md-body blockquote {
+  margin: 8px 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--brand);
+  background: var(--surface, #fff);
+  color: var(--text-2);
+  border-radius: 0 6px 6px 0;
+}
+
+.md-body code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.06);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
+.md-body pre {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #e2e8f0;
+  overflow-x: auto;
+}
+
+.md-body pre code {
+  padding: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.md-body hr {
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.md-table-wrap {
+  margin: 8px 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface, #fff);
+}
+
+.md-table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.md-table-wrap th,
+.md-table-wrap td {
+  padding: 6px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.md-table-wrap th {
+  background: var(--fill-2);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.md-table-wrap tr:last-child td {
+  border-bottom: 0;
+}

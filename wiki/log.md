@@ -35,3 +35,8 @@
 - 新增 `apps/server/src/modules/ai-tools.ts` 与 `ai-assistant.ts`，实现 6 大只读 Tool、5 大可编辑草稿 Tool、单元消歧、附件识别三态核对、`/ai/commit` 幂等防重落库与未配 Key 本地兜底。
 - 新增前端 `AgentConfigView.vue`（4 大配置域+监控）、`ProjectAdminView.vue` 项目级 Agent 业务配置页及全局悬浮 `AiChatDrawer.vue`。
 - 涉及专题页：`topics/config-center.md`、`topics/dashboard-agent.md`。
+
+## [2026-12-04] fix | 修复 AI 助手 Markdown 渲染与底部输入栏宽度及发送按钮折行
+- 新增零依赖且防 XSS 的 `apps/web/src/utils/markdown.ts`（`renderMarkdown`），支持标题、GFM 表格（含 `.md-table-wrap` 横向滚动容器）、围栏代码块、引用块、列表、分隔线、行内代码及容错空格的加粗/斜体解析。
+- 修复 `apps/web/src/components/AiChatDrawer.vue` 与 `apps/web/src/styles/app.css`：助手消息改为 `.md-body` HTML 排版渲染、覆盖 `.drawer-foot` 右对齐使 `.ai-composer-row` 占满宽度且 `.ai-send-btn` 不折行，并补充消息发送/回复后自动滚底。
+- 通过 `npm run typecheck`、`npm run build`、`npm test`（11/11 通过）及 `:3000` 线上静态资源实测（`HTTP 200`）。
