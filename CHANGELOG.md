@@ -5,7 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.0] - 2026-12-04
+## [v0.1 (0.1.0)] - 2026-12-04
+
+首个完整可用的通用型工程项目管理平台开源基础版本，实现全业务解耦、空白多项目创建、动态字段与智能导入、正交可编排看板及 AI 查数/登记全链路闭环。
 
 ### Added
 - **全栈 TypeScript Monorepo 架构**：建立 `@pmp/shared`、`@pmp/server`、`@pmp/web` 三包协同工程，采用前后端同源单端口托管（支持 `@fastify/static` `wildcard` 路由与 SPA 智能回退）。

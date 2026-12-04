@@ -45,3 +45,8 @@
 - 全面升级 `README.md` 与 `CHANGELOG.md`，补齐正交 9 类组件总览驾驶舱、通用 AI 助手（查数/两段式登记/防 XSS Markdown 渲染）及两层 Agent 配置中心、本地启动模式与环境变量完整说明。
 - 扩充 `docs/architecture-and-deployment.md`、`docs/external-integrations.md`、`docs/excel-import-guide.md`，并新增开源 `SECURITY.md` 安全策略文档。
 - 完成 `wiki/index.md` 同步与 `wiki/raw/requirements.md` 公开路径脱敏自检，确保无任何本机路径或密钥泄露风险。
+
+## [2026-12-04] release | 仓库转回标准 SHA-1 格式并发布 v0.1 开源版本
+- 将本地仓库无损转换回标准 Git SHA-1 对象格式（清理临时 SHA-256 转换分支），对齐重建后的 GitHub 远端主分支以保障广泛生态兼容性。
+- 统一根目录与全 Monorepo 子包版本号至 `v0.1`（`0.1.0`），完善 `package.json` 描述、`README.md` `v0.1` 版本说明及 `CHANGELOG.md` 发布记录。
+- 完成 `npm install --package-lock-only`、`npm run typecheck`、`npm test` 全绿校验，并发布 `v0.1` 标签与 `main` 分支至 `https://github.com/TEweitao/PM-Platform.git`。

@@ -1,6 +1,6 @@
 {
   "name": "@pmp/web",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,7 @@
     "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
-    "@pmp/shared": "1.0.0",
+    "@pmp/shared": "0.1.0",
     "jszip": "^3.10.1",
     "pinia": "^2.3.0",
     "vue": "^3.5.13",

@@ -2,11 +2,22 @@
 
 > 零外部依赖开箱即用 · 原生多项目与标段隔离 · 动态工程清单字段配置 · 正交可编排智能总览看板 · 全平台 AI 查数与两段式登记助手 · Docker 一键独立部署
 
+[![Version: v0.1](https://img.shields.io/badge/Version-v0.1-orange.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22%20(推荐%2024%2B)-339933.svg)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x%20Monorepo-3178C6.svg)](tsconfig.base.json)
 
 PM-Platform 是一套前后端同源一体、完全解耦的通用型工程项目管理平台。无论是市政、房建、机电、信息化改造还是多标段代建工程，均可在空白状态下直接新建项目并自定义作业单元称呼、属性字段与工程量清单（BOQ）结构，结合可编排驾驶舱与 Agent 辅助能力实现工程全生命周期数字化管控。
+
+## 当前版本说明（v0.1）
+
+**v0.1（`0.1.0`）** 为 PM-Platform 首个完整可运行的开源基础版本，聚焦打通**完全解耦的多项目工程管理主链路与智能化辅助体验**：
+
+| 维度 | v0.1 已交付能力 | 后续演进方向 |
+|---|---|---|
+| **基础底座** | SQLite 零配置直跑 / PostgreSQL 16 + Docker Compose 部署、Setup Wizard、RBAC + 标段隔离 | 更多行业工程项目预设模板 |
+| **工程业务** | 动态作业单元/BOQ 自定义字段、Excel 模板生成与智能列映射、11 类台账、里程碑、进度影像、月度结算与 A4 打印 | 可视化自定义审批流引擎与多格式导出报表 |
+| **驾驶舱与 AI** | 9 类正交可编排组件（动态口径 × 多元表达）、全平台 AI 查数与两段式登记助手、两层 Agent 与加密配置中心 | 更多统计口径聚合插件与跨项目汇总驾驶舱 |
 
 ---
 
