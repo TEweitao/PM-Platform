@@ -1,14 +1,16 @@
 <script setup lang="ts">
 /**
  * @view DashboardView
- * @description 可编排总览驾驶舱：支持多视图切换、手动编辑排布（增删组件/调整栅格跨度/上下移位）以及 Agent 对话式一键布局。
+ * @description 可编排总览驾驶舱：
+ * 支持多视图切换、可视化新建/编辑单张自定义口径看板卡片、调整栅格排布，以及 Agent 对话式新建卡片或重排整页。
  */
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
-import { WIDGET_CATALOG, type DashboardLayout, type DashboardWidgetConfig } from '@pmp/shared';
+import type { DashboardLayout, DashboardWidgetConfig, WidgetQueryResult } from '@pmp/shared';
 import { apiRequest } from '../api/client';
 import { useAppStore } from '../stores/app';
 import DashboardWidgetRenderer, { type DashboardMetricsPayload } from '../components/DashboardWidgetRenderer.vue';
+import WidgetBuilderModal from '../components/WidgetBuilderModal.vue';
 
 interface DashboardViewRecord {
   id: string;
@@ -27,15 +29,35 @@ const activeViewId = ref('');
 const editMode = ref(false);
 const draftLayout = ref<DashboardLayout>({ version: 1, widgets: [] });
 const metrics = ref<DashboardMetricsPayload | null>(null);
+const customResults = ref<Record<string, WidgetQueryResult>>({});
 
-// Agent 智能排布状态
+// 新建 / 编辑卡片工作室弹窗
+const showBuilder = ref(false);
+const editingWidgetIdx = ref<number | null>(null);
+
+// Agent 智能构建面板
 const showAgent = ref(false);
+const agentComposeMode = ref<'add_widget' | 'replace_layout'>('add_widget');
 const agentPrompt = ref('');
 const agentRunning = ref(false);
 const agentExplanation = ref('');
 const agentMode = ref('');
 
 const activeView = computed(() => views.value.find((v) => v.id === activeViewId.value) || views.value[0]);
+const displayedWidgets = computed(() =>
+  editMode.value ? draftLayout.value.widgets : activeView.value?.layout?.widgets || [],
+);
+
+/** 为当前布局中所有带动态 query 的卡片批量拉取数据 */
+async function refreshDynamicQueries(widgets: DashboardWidgetConfig[]) {
+  const queryWidgets = widgets.filter((w) => Boolean(w.query)).map((w) => ({ id: w.id, type: w.type, query: w.query! }));
+  if (!queryWidgets.length) return;
+  const res = await apiRequest<{ results: Record<string, WidgetQueryResult> }>(
+    `/api/v1/projects/${projectId.value}/dashboards/query`,
+    { method: 'POST', body: { widgets: queryWidgets } },
+  );
+  customResults.value = { ...customResults.value, ...res.results };
+}
 
 async function loadAll() {
   const [dashRes, metricRes] = await Promise.all([
@@ -49,32 +71,44 @@ async function loadAll() {
   }
   if (activeView.value) {
     draftLayout.value = structuredClone(activeView.value.layout);
+    await refreshDynamicQueries(activeView.value.layout.widgets);
   }
 }
 
 onMounted(loadAll);
 watch(projectId, loadAll);
 
-function switchView(id: string) {
+async function switchView(id: string) {
   activeViewId.value = id;
   const v = views.value.find((x) => x.id === id);
-  if (v) draftLayout.value = structuredClone(v.layout);
+  if (v) {
+    draftLayout.value = structuredClone(v.layout);
+    await refreshDynamicQueries(v.layout.widgets);
+  }
   editMode.value = false;
 }
 
-function addWidgetFromCatalog(entryIndex: number) {
-  const cat = WIDGET_CATALOG[entryIndex];
-  const metric = cat.supportedMetrics[0];
-  const next: DashboardWidgetConfig = {
-    id: `w_${Date.now().toString(36)}`,
-    type: cat.type,
-    title: metric.label,
-    colSpan: cat.defaultColSpan,
-    metricKey: metric.key,
-    groupBy: metric.defaultGroupBy,
-    tone: 'brand',
-  };
-  draftLayout.value.widgets.push(next);
+function openCreateWidget() {
+  editingWidgetIdx.value = null;
+  showBuilder.value = true;
+}
+
+function openEditWidget(idx: number) {
+  editingWidgetIdx.value = idx;
+  editMode.value = true;
+  showBuilder.value = true;
+}
+
+async function onWidgetSaved(widget: DashboardWidgetConfig) {
+  editMode.value = true;
+  if (editingWidgetIdx.value === null) {
+    draftLayout.value.widgets.push(widget);
+  } else {
+    draftLayout.value.widgets[editingWidgetIdx.value] = widget;
+  }
+  showBuilder.value = false;
+  await refreshDynamicQueries([widget]);
+  store.toast('卡片已写入当前草稿，记得点击“保存当前视图”持久化', 'info');
 }
 
 function moveWidget(idx: number, delta: number) {
@@ -114,18 +148,29 @@ async function runAgentCompose() {
   if (!agentPrompt.value.trim()) return;
   agentRunning.value = true;
   try {
-    const res = await apiRequest<{ mode: string; explanation: string; layout: DashboardLayout }>(
-      `/api/v1/projects/${projectId.value}/dashboards/agent-compose`,
-      {
-        method: 'POST',
-        body: { prompt: agentPrompt.value, currentLayout: draftLayout.value },
-      },
-    );
-    draftLayout.value = res.layout;
+    const res = await apiRequest<{
+      mode: string;
+      composeMode: string;
+      explanation: string;
+      widget?: DashboardWidgetConfig;
+      layout?: DashboardLayout;
+    }>(`/api/v1/projects/${projectId.value}/dashboards/agent-compose`, {
+      method: 'POST',
+      body: { prompt: agentPrompt.value, mode: agentComposeMode.value, currentLayout: draftLayout.value },
+    });
     agentExplanation.value = res.explanation;
     agentMode.value = res.mode;
     editMode.value = true;
-    store.toast('Agent 已生成建议布局，请确认后点击保存', 'ok');
+
+    if (res.composeMode === 'add_widget' && res.widget) {
+      draftLayout.value.widgets.push(res.widget);
+      await refreshDynamicQueries([res.widget]);
+      store.toast('Agent 已创建定制卡片并追加到画布，请预览后保存', 'ok');
+    } else if (res.layout) {
+      draftLayout.value = res.layout;
+      await refreshDynamicQueries(res.layout.widgets);
+      store.toast('Agent 已重排整页视图，请预览后保存', 'ok');
+    }
   } catch (err) {
     store.toast((err as Error).message, 'err');
   } finally {
@@ -151,8 +196,9 @@ async function runAgentCompose() {
       </div>
 
       <div v-if="store.canWrite('dashboard')" style="display: flex; gap: 8px; flex-wrap: wrap">
-        <button class="btn btn-sm" @click="showAgent = !showAgent">✨ Agent 智能排布</button>
-        <button class="btn btn-sm" @click="editMode = !editMode">{{ editMode ? '取消编辑' : '🛠️ 编辑排布' }}</button>
+        <button class="btn btn-sm btn-primary" @click="openCreateWidget">+ 新建看板卡片</button>
+        <button class="btn btn-sm" @click="showAgent = !showAgent">✨ Agent 智能构建</button>
+        <button class="btn btn-sm" @click="editMode = !editMode">{{ editMode ? '退出编辑' : '🛠️ 编辑排布' }}</button>
         <template v-if="editMode">
           <button class="btn btn-sm btn-primary" @click="saveLayout(false)">保存当前视图</button>
           <button class="btn btn-sm" @click="saveLayout(true)">另存为新视图</button>
@@ -160,10 +206,16 @@ async function runAgentCompose() {
       </div>
     </div>
 
-    <!-- Agent 对话式视图生成面板 -->
+    <!-- Agent 对话式创建卡片 / 视图编排面板 -->
     <div v-if="showAgent" class="card" style="background: var(--brand-weak-2); border-color: var(--brand-weak)">
       <div class="card-header">
-        <h4 class="card-title">✨ Agent 智能看板编排助手</h4>
+        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap">
+          <h4 class="card-title">✨ Agent 智能看板构建助手</h4>
+          <select v-model="agentComposeMode" class="select" style="width: auto; font-size: 12px; padding: 4px 8px">
+            <option value="add_widget">新建并追加自定义卡片</option>
+            <option value="replace_layout">生成并替换整页视图</option>
+          </select>
+        </div>
         <span class="tag tag-info">{{ agentMode === 'llm' ? '外部 AI 网关模式' : '自动适配本地/AI 模式' }}</span>
       </div>
       <div style="display: flex; gap: 8px; flex-wrap: wrap">
@@ -171,11 +223,28 @@ async function runAgentCompose() {
           v-model="agentPrompt"
           class="input"
           style="flex: 1; min-width: 240px"
-          placeholder="例如：顶部放4个关键指标块，中间放各标段进度条和专业占比环状图，底部放甘特图和月度结算趋势"
+          placeholder="例如：按施工片区统计作业区段估算金额，使用纵向柱状图展示"
           @keyup.enter="runAgentCompose"
         />
         <button class="btn btn-primary" :disabled="agentRunning" @click="runAgentCompose">
-          {{ agentRunning ? '生成排布中...' : '生成视图布局' }}
+          {{ agentRunning ? '生成中...' : agentComposeMode === 'add_widget' ? '生成新卡片' : '生成整页布局' }}
+        </button>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px">
+        <button
+          v-for="sample in [
+            '按施工片区统计估算造价，纵向柱状图',
+            '统计涉及管线迁改的区段完工率，环形仪表盘',
+            '按专业类别统计基线金额，实心饼图',
+            '月度实付结算趋势，面积折线图',
+          ]"
+          :key="sample"
+          type="button"
+          class="btn btn-sm"
+          style="font-size: 11px"
+          @click="agentPrompt = sample"
+        >
+          {{ sample }}
         </button>
       </div>
       <div v-if="agentExplanation" style="margin-top: 8px; font-size: 12px; color: var(--brand)">
@@ -183,28 +252,13 @@ async function runAgentCompose() {
       </div>
     </div>
 
-    <!-- 组件库快速添加条（仅编辑模式展示） -->
-    <div v-if="editMode" class="card" style="background: var(--fill-2)">
-      <div style="font-size: 12px; color: var(--text-2); margin-bottom: 8px">
-        点击预设组件一键添加到当前画布，或直接在下方卡片调整列宽（3/4/6/8/12）与顺序：
-      </div>
-      <div style="display: flex; flex-wrap: wrap; gap: 8px">
-        <button v-for="(cat, idx) in WIDGET_CATALOG" :key="cat.type" class="btn btn-sm" @click="addWidgetFromCatalog(idx)">
-          + {{ cat.label }}
-        </button>
-      </div>
-    </div>
-
     <!-- 12列响应式看板画布 -->
     <div class="grid-12">
-      <div
-        v-for="(w, idx) in (editMode ? draftLayout.widgets : activeView?.layout?.widgets || [])"
-        :key="w.id"
-        :class="`col-${w.colSpan}`"
-      >
-        <DashboardWidgetRenderer :widget="w" :metrics="metrics">
+      <div v-for="(w, idx) in displayedWidgets" :key="w.id" :class="`col-${w.colSpan}`">
+        <DashboardWidgetRenderer :widget="w" :metrics="metrics" :query-result="customResults[w.id]">
           <template v-if="editMode" #actions>
             <div style="display: flex; gap: 4px; align-items: center">
+              <button class="btn btn-sm" title="编辑数据口径与图表表达" @click="openEditWidget(idx)">✎</button>
               <select v-model.number="w.colSpan" class="select" style="width: auto; padding: 2px 6px; font-size: 12px">
                 <option :value="3">1/4宽</option>
                 <option :value="4">1/3宽</option>
@@ -220,5 +274,14 @@ async function runAgentCompose() {
         </DashboardWidgetRenderer>
       </div>
     </div>
+
+    <WidgetBuilderModal
+      v-if="showBuilder"
+      :project-id="projectId"
+      :initial-widget="editingWidgetIdx !== null ? draftLayout.widgets[editingWidgetIdx] : null"
+      :metrics="metrics"
+      @close="showBuilder = false"
+      @save="onWidgetSaved"
+    />
   </div>
 </template>

@@ -521,4 +521,112 @@ describe('PM-Platform 核心闭环集成测试', () => {
     expect(settleEst.json().data.estimates.length).toBe(2);
     expect(supRes.json().data.length).toBe(2);
   });
+
+  it('9. 正交动态口径查询(含自定义字段筛选/分组)、标段隔离与 Agent 新建定制卡片', async () => {
+    // 基于第 8 步创建的教学示例项目查询
+    const seedRes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/projects/demo-seed',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {},
+    });
+    const demoId = seedRes.json().data.id as string;
+
+    // 1) 获取项目动态 Schema，确认已自动注入自定义字段 extra:zone_area
+    const schemaRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${demoId}/dashboards/schema`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(schemaRes.statusCode).toBe(200);
+    const unitMeta = schemaRes.json().data.entities.find((e: { entity: string }) => e.entity === 'work_units');
+    expect(unitMeta.groupFields.some((f: { key: string }) => f.key === 'extra:zone_area')).toBe(true);
+
+    // 2) 自定义口径查询：筛选 pipe_relocation='是' 的作业区段并计算完工率
+    const qRateRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/dashboards/query`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        type: 'gauge_ring',
+        query: {
+          entity: 'work_units',
+          metric: 'completion_rate',
+          filters: [{ field: 'extra:pipe_relocation', op: 'eq', value: '是' }],
+        },
+      },
+    });
+    expect(qRateRes.statusCode).toBe(200);
+    expect(qRateRes.json().data.result.kind).toBe('scalar');
+    expect(qRateRes.json().data.result.scalar.denominator).toBe(4);
+    expect(qRateRes.json().data.result.scalar.numerator).toBe(2);
+    expect(qRateRes.json().data.result.scalar.value).toBe(50);
+
+    // 3) 按自定义字段 extra:zone_area 分组统计估算造价
+    const qGroupRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/dashboards/query`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        type: 'bar_chart',
+        query: {
+          entity: 'work_units',
+          metric: 'sum',
+          metricField: 'estimatedAmount',
+          groupBy: 'extra:zone_area',
+        },
+      },
+    });
+    expect(qGroupRes.statusCode).toBe(200);
+    expect(qGroupRes.json().data.result.series.length).toBe(3);
+
+    // 4) 标段受限账号在动态查询中也只能统计到自己授权的标段
+    const secsDemo = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${demoId}/sections`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const demoS02Id = (secsDemo.json().data as Array<{ id: string; code: string }>).find((s) => s.code === 'S02')!.id;
+    const pmUser = await appCtx.app.inject({
+      method: 'GET',
+      url: '/api/v1/system/users',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const pmId = (pmUser.json().data as Array<{ id: string; username: string }>).find((u) => u.username === 'pm_s01')!.id;
+    await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/members`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { userId: pmId, roleCode: 'contractor_pm', sectionScopes: [demoS02Id] },
+    });
+    const scopedQ = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/dashboards/query`,
+      headers: { authorization: `Bearer ${limitedToken}` },
+      payload: {
+        type: 'kpi_card',
+        query: { entity: 'work_units', metric: 'count' },
+      },
+    });
+    expect(scopedQ.statusCode).toBe(200);
+    // S02 仅有 5 个作业区段，绝不泄露 S01 的 7 个
+    expect(scopedQ.json().data.result.scalar.value).toBe(5);
+
+    // 5) Agent 'add_widget' 模式按自然语言新建定制口径与表达卡片
+    const agentAdd = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/dashboards/agent-compose`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        mode: 'add_widget',
+        prompt: '按施工片区统计估算造价，使用纵向柱状图',
+      },
+    });
+    expect(agentAdd.statusCode).toBe(200);
+    const newW = agentAdd.json().data.widget;
+    expect(newW.type).toBe('bar_chart');
+    expect(newW.visual.orientation).toBe('vertical');
+    expect(newW.query.groupBy).toBe('extra:zone_area');
+    expect(newW.query.metric).toBe('sum');
+  });
 });

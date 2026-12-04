@@ -23,3 +23,9 @@
 - 新增 `apps/server/src/modules/demo.ts`（`POST /api/v1/projects/demo-seed`），生成无地域性通用工程项目 `DEMO-2026-01`（3 标段、10 项清单、12 个作业区段、2 套总览视图、9 类台账含预警与 A4 通知书、2 笔月度结算）。
 - 在 `apps/web/src/views/ProjectsView.vue` 新增一键加载教学示例项目入口。
 - 新增 `tools/generate-demo-samples.ts` 与 `samples/demo-project/`（含 4 份标准 `.xlsx` 教学样板表及说明手册），并更新 `platform.test.ts` 第 8 项集成测试。
+
+## [2026-12-04] refactor | 升级总览看板为「动态口径 × 多元视觉表达」正交架构
+- 扩展 `@pmp/shared`：新增 `WidgetQuerySpec`（7 大实体 + 自定义字段筛选/分组 + 4 类聚合口径）、`WidgetVisualOptions`（横/纵柱图、饼/环切换、折线/面积、目标参考值）及 `gauge_ring` 环形仪表盘。
+- 新增 `apps/server/src/modules/dashboard-query.ts` 动态查询执行器及 `/dashboards/schema`、`/dashboards/query` 路由，严格执行标段 Scope 裁剪；升级 `/dashboards/agent-compose` 支持 `add_widget` 新建自定义口径卡片。
+- 新增 `apps/web/src/components/WidgetBuilderModal.vue` 所见即所得新建/编辑卡片工作室，升级 `DashboardWidgetRenderer.vue` 与 `DashboardView.vue`。
+- 涉及专题页：`topics/dashboard-agent.md`。

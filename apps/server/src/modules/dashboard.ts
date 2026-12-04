@@ -11,18 +11,26 @@ import type { FastifyInstance } from 'fastify';
 import {
   DEFAULT_DASHBOARD_LAYOUT,
   DashboardLayoutSchema,
+  DashboardWidgetSchema,
+  QUERY_ENTITY_CATALOG,
   WIDGET_CATALOG,
   buildLocalFallbackLayout,
+  buildLocalFallbackWidget,
   calcRatePercent,
   isUnitCompleted,
   round2,
   toSafeNumber,
   type DashboardLayout,
+  type DashboardWidgetConfig,
+  type DashboardWidgetType,
   type ProjectSettings,
+  type WidgetQueryResult,
+  type WidgetQuerySpec,
 } from '@pmp/shared';
 import { nowTimestamp } from '../db/client.js';
 import { requireProjectModule, writeAuditLog, type AppContext } from '../core/context.js';
 import { collectProjectAlerts } from '../core/notify.js';
+import { executeWidgetQuery } from './dashboard-query.js';
 import { computeSectionPrepayMap } from './settlement.js';
 
 export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -292,19 +300,101 @@ export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): 
     };
   });
 
+  /** 获取当前项目可用的动态查询目录（7大实体 + 项目自身自定义字段）及9类视觉表达 */
+  app.get('/api/v1/projects/:projectId/dashboards/schema', async (req, reply) => {
+    const { projectId } = req.params as { projectId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'dashboard', 'read');
+    if (!auth) return;
+
+    const proj = await ctx.db.queryOne<{ settings_json: string }>('SELECT settings_json FROM projects WHERE id = ?', [
+      projectId,
+    ]);
+    const settings = JSON.parse(proj?.settings_json || '{}') as ProjectSettings;
+
+    // 把项目自身的自定义字段注入对应实体的可用分组/筛选目录
+    const entities = QUERY_ENTITY_CATALOG.map((meta) => {
+      const cloned = structuredClone(meta);
+      if (meta.entity === 'work_units' && settings.unitFields?.length) {
+        for (const f of settings.unitFields) {
+          cloned.groupFields.push({ key: `extra:${f.key}`, label: `[自定义] ${f.label}` });
+          cloned.filterFields.push({ key: `extra:${f.key}`, label: `[自定义] ${f.label}` });
+          if (f.type === 'number' || f.type === 'money') {
+            cloned.numericFields.push({ key: `extra:${f.key}`, label: `[自定义] ${f.label}` });
+          }
+        }
+      }
+      if (meta.entity === 'boq_items' && settings.boqFields?.length) {
+        for (const f of settings.boqFields) {
+          cloned.groupFields.push({ key: `extra:${f.key}`, label: `[自定义] ${f.label}` });
+          cloned.filterFields.push({ key: `extra:${f.key}`, label: `[自定义] ${f.label}` });
+          if (f.type === 'number' || f.type === 'money') {
+            cloned.numericFields.push({ key: `extra:${f.key}`, label: `[自定义] ${f.label}` });
+          }
+        }
+      }
+      return cloned;
+    });
+
+    return {
+      ok: true,
+      data: {
+        entities,
+        widgets: WIDGET_CATALOG,
+        unitFields: settings.unitFields || [],
+        boqFields: settings.boqFields || [],
+      },
+    };
+  });
+
+  /** 批量或单张执行自定义口径卡片查询（严格按当前用户标段 Scope 裁剪） */
+  app.post('/api/v1/projects/:projectId/dashboards/query', async (req, reply) => {
+    const { projectId } = req.params as { projectId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'dashboard', 'read');
+    if (!auth) return;
+
+    const proj = await ctx.db.queryOne<{ settings_json: string }>('SELECT settings_json FROM projects WHERE id = ?', [
+      projectId,
+    ]);
+    const settings = JSON.parse(proj?.settings_json || '{}') as ProjectSettings;
+
+    const b = (req.body || {}) as {
+      widgets?: Array<{ id: string; type?: DashboardWidgetType; query: WidgetQuerySpec }>;
+      query?: WidgetQuerySpec;
+      type?: DashboardWidgetType;
+    };
+
+    if (b.query) {
+      const result = await executeWidgetQuery(ctx, projectId, auth.access, settings, b.query, b.type);
+      return { ok: true, data: { result } };
+    }
+
+    const list = Array.isArray(b.widgets) ? b.widgets : [];
+    const results: Record<string, WidgetQueryResult> = {};
+    for (const item of list) {
+      if (!item?.id || !item?.query) continue;
+      results[item.id] = await executeWidgetQuery(ctx, projectId, auth.access, settings, item.query, item.type);
+    }
+    return { ok: true, data: { results } };
+  });
+
   /**
-   * Agent 智能创建/排布总览视图：
-   * - 若系统配置中心启用了 AI 网关，则携带项目元信息与 WIDGET_CATALOG 向 LLM 请求生成结构化 Layout JSON；
-   * - 若未启用或 LLM 响应格式不合规，自动安全降级至本地意图解析引擎；
-   * - 所有输出结果严格通过 DashboardLayoutSchema (Zod) 校验后返回给前端预览，由用户确认保存。
+   * Agent 智能创建卡片 / 编排整页视图：
+   * - mode = 'add_widget'：根据自然语言生成一张带自定义口径 query + 表达 visual 的新卡片（可追加到现有看板）；
+   * - mode = 'replace_layout'：生成整套多卡片总览视图；
+   * - 启用外部 AI 网关时携带项目真实的 unitFields/boqFields 与实体目录请求 LLM，未启用或超时自动走本地规则引擎。
    */
   app.post('/api/v1/projects/:projectId/dashboards/agent-compose', async (req, reply) => {
     const { projectId } = req.params as { projectId: string };
     const auth = await requireProjectModule(ctx, req, reply, projectId, 'dashboard', 'write');
     if (!auth) return;
 
-    const b = (req.body || {}) as { prompt?: string; currentLayout?: DashboardLayout };
+    const b = (req.body || {}) as {
+      prompt?: string;
+      mode?: 'add_widget' | 'replace_layout';
+      currentLayout?: DashboardLayout;
+    };
     const prompt = String(b.prompt || '').trim();
+    const composeMode = b.mode === 'add_widget' ? 'add_widget' : 'replace_layout';
     if (!prompt) return reply.code(400).send({ ok: false, code: 'VALIDATION', msg: '请输入视图编排指令' });
 
     const proj = await ctx.db.queryOne<{ name: string; settings_json: string }>(
@@ -315,17 +405,36 @@ export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): 
     const unitLabel = settings.unitLabel || '作业单元';
     const aiCfg = await ctx.configCenter.getConfig('ai');
 
-    let mode: 'llm' | 'local_fallback' = 'local_fallback';
-    let explanation = '已基于本地智能规则解析器生成看板布局（未配置外部 AI 网关时自动启用）。';
-    let layout: DashboardLayout = buildLocalFallbackLayout(prompt, unitLabel);
+    let engineMode: 'llm' | 'local_fallback' = 'local_fallback';
+    let explanation = '已基于本地智能语义规则生成（支持自定义字段筛选分组与 9 类图形表达）。';
+    let widget: DashboardWidgetConfig | undefined;
+    let layout: DashboardLayout | undefined;
+
+    if (composeMode === 'add_widget') {
+      widget = buildLocalFallbackWidget(prompt, {
+        unitLabel,
+        unitFields: settings.unitFields,
+        boqFields: settings.boqFields,
+      });
+    } else {
+      layout = buildLocalFallbackLayout(prompt, unitLabel);
+    }
 
     if (aiCfg.enabled && aiCfg.baseUrl && aiCfg.apiKey) {
+      const customMeta = {
+        unitFields: settings.unitFields || [],
+        boqFields: settings.boqFields || [],
+      };
       const systemPrompt = [
-        '你是工程项目管理平台的总览视图编排 Agent。',
-        '请严格输出合法的 JSON 对象（禁止任何 Markdown 代码块或多余文字），结构为 {"title":"视图建议名","explanation":"简短中文排布说明","layout":{"version":1,"widgets":[...]}}。',
-        `当前项目名称：${proj?.name || ''}，作业单元称呼：${unitLabel}。`,
-        `可用的预设组件与指标目录（仅允许使用下列 type 与 metricKey）：${JSON.stringify(WIDGET_CATALOG)}`,
-        '约束：colSpan 仅允许 3, 4, 6, 8, 12；每个 widget 必须有唯一 id、type、title、colSpan、metricKey。',
+        '你是工程项目管理平台的总览看板架构 Agent。',
+        composeMode === 'add_widget'
+          ? '请严格输出合法 JSON：{"explanation":"说明","widget":{"id":"w_ai_1","type":"...","title":"...","colSpan":6,"tone":"brand","query":{...},"visual":{...}}}'
+          : '请严格输出合法 JSON：{"explanation":"说明","layout":{"version":1,"widgets":[...]}}',
+        `当前项目：${proj?.name || ''}，作业单元称呼：${unitLabel}。`,
+        `本项目自定义字段：${JSON.stringify(customMeta)}（筛选或分组自定义字段时使用 "extra:<key>"）。`,
+        `可查询数据实体目录：${JSON.stringify(QUERY_ENTITY_CATALOG)}`,
+        `9类视觉表达组件：${JSON.stringify(WIDGET_CATALOG)}`,
+        'visual 可选属性：{"orientation":"horizontal"|"vertical","donut":true|false,"area":true|false,"targetValue":数字}。',
       ].join('\n');
 
       try {
@@ -339,7 +448,7 @@ export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): 
               { role: 'system', content: systemPrompt },
               {
                 role: 'user',
-                content: `用户需求：${prompt}\n当前已有布局参考：${JSON.stringify(b.currentLayout || DEFAULT_DASHBOARD_LAYOUT)}`,
+                content: `用户需求：${prompt}`,
               },
             ],
           }),
@@ -350,17 +459,26 @@ export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): 
           const rawText = j.choices?.[0]?.message?.content || '';
           const jsonMatch = rawText.match(/\{[\s\S]*\}/);
           if (jsonMatch) {
-            const candidate = JSON.parse(jsonMatch[0]) as { explanation?: string; layout?: unknown };
-            const validated = DashboardLayoutSchema.safeParse(candidate.layout ?? candidate);
-            if (validated.success) {
-              layout = validated.data;
-              mode = 'llm';
-              explanation = candidate.explanation || `已通过 [${aiCfg.providerName}] 智能生成看板布局。`;
+            const candidate = JSON.parse(jsonMatch[0]) as { explanation?: string; widget?: unknown; layout?: unknown };
+            if (composeMode === 'add_widget' && candidate.widget) {
+              const vw = DashboardWidgetSchema.safeParse(candidate.widget);
+              if (vw.success) {
+                widget = vw.data;
+                engineMode = 'llm';
+                explanation = candidate.explanation || `已通过 [${aiCfg.providerName}] 创建定制看板卡片。`;
+              }
+            } else if (composeMode === 'replace_layout') {
+              const vl = DashboardLayoutSchema.safeParse(candidate.layout ?? candidate);
+              if (vl.success) {
+                layout = vl.data;
+                engineMode = 'llm';
+                explanation = candidate.explanation || `已通过 [${aiCfg.providerName}] 智能生成整页视图。`;
+              }
             }
           }
         }
       } catch {
-        // AI 网关超时或解析失败时无缝降级至本地规则引擎，保证可用性
+        // AI 网关异常时自动安全降级至本地规则引擎
       }
     }
 
@@ -369,9 +487,9 @@ export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): 
       userId: auth.user.id,
       action: 'AGENT_COMPOSE',
       resourceType: 'dashboard',
-      summary: `使用 [${mode}] 编排总览视图：${prompt.slice(0, 60)}`,
+      summary: `使用 [${engineMode}/${composeMode}] 编排总览：${prompt.slice(0, 60)}`,
     });
 
-    return { ok: true, data: { mode, explanation, layout } };
+    return { ok: true, data: { mode: engineMode, composeMode, explanation, widget, layout } };
   });
 }

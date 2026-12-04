@@ -108,9 +108,10 @@ export type LedgerResourceType =
   | 'supervision'
   | 'settlement_docs';
 
-/** 看板预设组件类型（8 类） */
+/** 看板预设组件类型（9 类） */
 export type DashboardWidgetType =
   | 'kpi_card'
+  | 'gauge_ring'
   | 'progress_bar'
   | 'bar_chart'
   | 'pie_donut'
@@ -119,11 +120,82 @@ export type DashboardWidgetType =
   | 'alert_feed'
   | 'summary_table';
 
-/** 看板内单个组件配置 */
+/** 支持动态查询的工程数据实体 */
+export type QueryEntityType =
+  | 'work_units'
+  | 'sections'
+  | 'boq_items'
+  | 'boq_baselines'
+  | 'ledger_records'
+  | 'settlement_months'
+  | 'milestones';
+
+/** 筛选操作符 */
+export type QueryFilterOp = 'eq' | 'neq' | 'in' | 'contains' | 'gt' | 'gte' | 'lt' | 'lte';
+
+/** 单条动态筛选条件 */
+export interface WidgetFilterCondition {
+  /** 字段键名，如 sectionCode / currentStage / extra:zone_area */
+  field: string;
+  op: QueryFilterOp;
+  value: string | number | string[];
+}
+
+/** 声明式数据查询口径 */
+export interface WidgetQuerySpec {
+  entity: QueryEntityType;
+  /** 聚合方式：计数 / 求和 / 均值 / 完工率(%) */
+  metric: 'count' | 'sum' | 'avg' | 'completion_rate';
+  /** 求和或均值的数值字段名（如 estimatedAmount / contractAmount / outputValue） */
+  metricField?: string;
+  /** 分组维度（如 sectionCode / currentStage / category / month / extra:xxx） */
+  groupBy?: string;
+  /** 动态过滤条件列表（AND 组合） */
+  filters?: WidgetFilterCondition[];
+  sortBy?: 'value' | 'label';
+  sortOrder?: 'asc' | 'desc';
+  limit?: number;
+}
+
+/** 视觉表达与样式定制参数 */
+export interface WidgetVisualOptions {
+  /** 柱状图方向：横向条形 / 纵向柱状 */
+  orientation?: 'horizontal' | 'vertical';
+  /** 饼图是否空心（true=环状图，false=实心饼图） */
+  donut?: boolean;
+  /** 折线图是否填充面积 */
+  area?: boolean;
+  /** 自定义数值后缀单位 */
+  unit?: string;
+  /** 仪表盘或 KPI 的目标参考值 */
+  targetValue?: number;
+  /** 是否在图形上展示具体数值 */
+  showValues?: boolean;
+  /** 表格指定展示列 */
+  columns?: string[];
+}
+
+/** 统一动态查询执行结果（供 9 类组件统一消费） */
+export interface WidgetQueryResult {
+  kind: 'scalar' | 'series' | 'timeline' | 'rows';
+  scalar?: {
+    value: number;
+    unit: string;
+    sub: string;
+    numerator?: number;
+    denominator?: number;
+  };
+  series?: Array<{ label: string; value: number; secondaryValue?: number }>;
+  timeline?: Array<{ label: string; startDate: string; endDate: string; pct: number }>;
+  columns?: Array<{ key: string; label: string }>;
+  rows?: Array<Record<string, unknown>>;
+}
+
+/** 看板内单个组件配置（同时兼容经典 metricKey 与正交 query + visual 模式） */
 export interface DashboardWidgetConfig {
   /** 组件实例唯一 ID */
   id: string;
-  /** 组件类型 */
+  /** 视觉表达类型 */
   type: DashboardWidgetType;
   /** 卡片标题 */
   title: string;
@@ -131,9 +203,13 @@ export interface DashboardWidgetConfig {
   subtitle?: string;
   /** 12 列栅格跨度（3/4/6/8/12） */
   colSpan: 3 | 4 | 6 | 8 | 12;
-  /** 组件目标指标键名 */
-  metricKey: string;
-  /** 分组维度（如 section / category / stage / month / custom:<key>） */
+  /** 经典预设指标键名（可选，与 query 二选一） */
+  metricKey?: string;
+  /** 动态声明式查询口径 */
+  query?: WidgetQuerySpec;
+  /** 视觉样式扩展选项 */
+  visual?: WidgetVisualOptions;
+  /** 分组维度（兼容旧版字段） */
   groupBy?: string;
   /** 主题强调色（brand / ok / warn / err / purple） */
   tone?: 'brand' | 'ok' | 'warn' | 'err' | 'purple';

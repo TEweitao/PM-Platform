@@ -1,11 +1,11 @@
 <script setup lang="ts">
 /**
  * @component DashboardWidgetRenderer
- * @description 声明式总览组件统一渲染器：零第三方重型图表库依赖，使用原生响应式 HTML + SVG
- * 精确呈现 8 类工程视图（KPI 数据块、进度条组、柱状图、环状图、折线图、甘特图、预警列表、汇总表）。
+ * @description 正交化看板组件统一渲染器：
+ * 同时支持传统 preset metricKey 与动态 WidgetQueryResult，零重型依赖渲染 9 类多元表达及细粒度样式切换。
  */
 import { computed } from 'vue';
-import type { DashboardWidgetConfig } from '@pmp/shared';
+import type { DashboardWidgetConfig, WidgetQueryResult } from '@pmp/shared';
 
 export interface DashboardMetricsPayload {
   kpis: Record<string, { value: number; unit: string; sub: string }>;
@@ -38,6 +38,7 @@ export interface DashboardMetricsPayload {
 const props = defineProps<{
   widget: DashboardWidgetConfig;
   metrics: DashboardMetricsPayload | null;
+  queryResult?: WidgetQueryResult | null;
 }>();
 
 const PALETTE = ['#165dff', '#00b42a', '#722ed1', '#ff7d00', '#0fc6c2', '#f53f3f'];
@@ -49,66 +50,142 @@ const TONE_COLOR: Record<string, string> = {
   purple: 'var(--purple)',
 };
 
-const kpiData = computed(() => props.metrics?.kpis?.[props.widget.metricKey]);
-
-const progressItems = computed(() => {
-  const secs = props.metrics?.sectionMetrics || [];
-  if (props.widget.metricKey === 'prepay_deduction') {
-    return secs.map((s) => ({ label: `${s.code} ${s.name}`, pct: s.prepayRate, desc: `已抵 ¥${s.prepayUsed.toLocaleString('zh-CN')}` }));
+const scalarData = computed(() => {
+  if (props.queryResult?.scalar) {
+    return {
+      value: props.queryResult.scalar.value,
+      unit: props.widget.visual?.unit || props.queryResult.scalar.unit,
+      sub: props.queryResult.scalar.sub,
+    };
   }
-  return secs.map((s) => ({ label: `${s.code} ${s.name}`, pct: s.unitRate, desc: `${s.unitDone}/${s.unitTotal}` }));
+  const kpi = props.widget.metricKey ? props.metrics?.kpis?.[props.widget.metricKey] : undefined;
+  return kpi ? { ...kpi, unit: props.widget.visual?.unit || kpi.unit } : undefined;
 });
 
-const seriesData = computed(() => {
+/** 环形仪表盘百分比与颜色计算 */
+const gaugeModel = computed(() => {
+  const val = Number(scalarData.value?.value ?? 0);
+  const target = props.widget.visual?.targetValue;
+  const pct =
+    target && target > 0
+      ? Math.min(100, Math.max(0, Math.round((val / target) * 100)))
+      : Math.min(100, Math.max(0, Math.round(val)));
+  const r = 46;
+  const circ = 2 * Math.PI * r;
+  const dashOffset = circ * (1 - pct / 100);
+  const stroke = pct >= 80 ? '#00b42a' : pct >= 45 ? '#165dff' : '#ff7d00';
+  return { val, pct, r, circ, dashOffset, stroke, target };
+});
+
+/** 通用系列数据（兼容动态 queryResult.series 与经典 metrics） */
+const seriesData = computed<Array<{ label: string; value: number; secondaryValue?: number }>>(() => {
+  if (props.queryResult?.series) return props.queryResult.series;
+  if (props.queryResult?.scalar) {
+    return [{ label: props.widget.title, value: props.queryResult.scalar.value }];
+  }
   if (!props.metrics) return [];
   if (props.widget.metricKey === 'boq_category_share') return props.metrics.categoryShare;
   if (props.widget.metricKey === 'region_distribution') return props.metrics.regionDistribution;
   if (props.widget.metricKey === 'section_amount_compare') {
     return props.metrics.sectionMetrics.map((s) => ({ label: s.code, value: s.outputValue }));
   }
+  if (props.widget.metricKey === 'prepay_deduction') {
+    return props.metrics.sectionMetrics.map((s) => ({ label: `${s.code} ${s.name}`, value: s.prepayRate }));
+  }
+  if (props.widget.metricKey === 'section_progress') {
+    return props.metrics.sectionMetrics.map((s) => ({ label: `${s.code} ${s.name}`, value: s.unitRate }));
+  }
+  if (props.widget.metricKey === 'monthly_settlement_trend') {
+    return props.metrics.monthlyTrend.map((m) => ({
+      label: m.month,
+      value: m.outputValue,
+      secondaryValue: m.actualPay,
+    }));
+  }
   return props.metrics.stageDistribution;
 });
 
 const maxSeriesVal = computed(() => Math.max(1, ...seriesData.value.map((d) => d.value)));
 
-/** 计算环状图 SVG conic-gradient 样式与总值 */
-const donutTotal = computed(() => seriesData.value.reduce((s, d) => s + d.value, 0));
-const donutGradient = computed(() => {
-  if (!donutTotal.value) return 'conic-gradient(#e5eaf2 0deg 360deg)';
+/** 进度条组渲染项 */
+const progressItems = computed(() => {
+  if (props.queryResult?.series) {
+    const isRate = props.widget.query?.metric === 'completion_rate';
+    return props.queryResult.series.map((d) => ({
+      label: d.label,
+      pct: isRate ? Math.min(100, d.value) : Math.round((d.value / maxSeriesVal.value) * 100),
+      desc: isRate ? `${d.value}%` : d.value.toLocaleString('zh-CN'),
+    }));
+  }
+  const secs = props.metrics?.sectionMetrics || [];
+  if (props.widget.metricKey === 'prepay_deduction') {
+    return secs.map((s) => ({
+      label: `${s.code} ${s.name}`,
+      pct: s.prepayRate,
+      desc: `已抵 ¥${s.prepayUsed.toLocaleString('zh-CN')}`,
+    }));
+  }
+  return secs.map((s) => ({ label: `${s.code} ${s.name}`, pct: s.unitRate, desc: `${s.unitDone}/${s.unitTotal}` }));
+});
+
+/** 饼/环状图渐变计算（支持 visual.donut 切换实心饼图与空心环状图） */
+const isDonut = computed(() => props.widget.visual?.donut !== false);
+const pieTotal = computed(() => seriesData.value.reduce((s, d) => s + Math.max(0, d.value), 0));
+const pieGradient = computed(() => {
+  if (!pieTotal.value) return 'conic-gradient(#e5eaf2 0deg 360deg)';
   let acc = 0;
   const segs = seriesData.value.map((d, idx) => {
-    const start = (acc / donutTotal.value) * 360;
-    acc += d.value;
-    const end = (acc / donutTotal.value) * 360;
+    const start = (acc / pieTotal.value) * 360;
+    acc += Math.max(0, d.value);
+    const end = (acc / pieTotal.value) * 360;
     return `${PALETTE[idx % PALETTE.length]} ${start.toFixed(1)}deg ${end.toFixed(1)}deg`;
   });
   return `conic-gradient(${segs.join(', ')})`;
 });
 
-/** 折线图 SVG 点位计算 */
+/** 折线 / 面积图 SVG 点位计算 */
 const trendPoints = computed(() => {
-  const list = props.metrics?.monthlyTrend || [];
-  if (!list.length) return { outPts: '', payPts: '', list: [] as Array<{ month: string; x: number; yOut: number; yPay: number; outputValue: number; actualPay: number }> };
-  const maxV = Math.max(1, ...list.map((d) => Math.max(d.outputValue, d.actualPay)));
+  const list = seriesData.value;
+  if (!list.length) {
+    return {
+      outPts: '',
+      areaPts: '',
+      payPts: '',
+      hasSecondary: false,
+      list: [] as Array<{ label: string; x: number; y1: number; y2: number; value: number }>,
+    };
+  }
+  const hasSecondary = list.some((d) => d.secondaryValue !== undefined && props.widget.metricKey === 'monthly_settlement_trend');
+  const maxV = Math.max(1, ...list.map((d) => Math.max(d.value, hasSecondary ? d.secondaryValue || 0 : 0)));
   const w = 460;
   const h = 150;
   const pts = list.map((d, i) => {
-    const x = list.length === 1 ? w / 2 : 30 + (i / (list.length - 1)) * (w - 60);
-    const yOut = h - 20 - (d.outputValue / maxV) * (h - 40);
-    const yPay = h - 20 - (d.actualPay / maxV) * (h - 40);
-    return { month: d.month, x, yOut, yPay, outputValue: d.outputValue, actualPay: d.actualPay };
+    const x = list.length === 1 ? w / 2 : 34 + (i / (list.length - 1)) * (w - 68);
+    const y1 = h - 22 - (d.value / maxV) * (h - 42);
+    const y2 = h - 22 - ((d.secondaryValue || 0) / maxV) * (h - 42);
+    return { label: d.label, x, y1, y2, value: d.value };
   });
+  const lineStr = pts.map((p) => `${p.x},${p.y1}`).join(' ');
+  const areaStr = pts.length ? `${pts[0].x},${h - 22} ${lineStr} ${pts[pts.length - 1].x},${h - 22}` : '';
   return {
-    outPts: pts.map((p) => `${p.x},${p.yOut}`).join(' '),
-    payPts: pts.map((p) => `${p.x},${p.yPay}`).join(' '),
+    outPts: lineStr,
+    areaPts: areaStr,
+    payPts: pts.map((p) => `${p.x},${p.y2}`).join(' '),
+    hasSecondary,
     list: pts,
   };
 });
 
 /** 甘特图时间轴范围计算 */
 const ganttModel = computed(() => {
-  const raw =
-    props.widget.metricKey === 'unit_gantt'
+  const raw = props.queryResult?.timeline
+    ? props.queryResult.timeline.map((t) => ({
+        label: t.label,
+        start: t.startDate,
+        end: t.endDate,
+        pct: t.pct,
+      }))
+    : props.widget.metricKey === 'unit_gantt'
       ? (props.metrics?.unitGantt || []).map((u) => ({
           label: `${u.code} ${u.name}`,
           start: u.startDate,
@@ -148,7 +225,7 @@ const ganttModel = computed(() => {
 <template>
   <div class="card" style="height: 100%; display: flex; flex-direction: column; position: relative; overflow: hidden">
     <div
-      v-if="widget.type === 'kpi_card'"
+      v-if="widget.type === 'kpi_card' || widget.type === 'gauge_ring'"
       :style="{ position: 'absolute', top: 0, left: 0, right: 0, height: '3px', background: TONE_COLOR[widget.tone || 'brand'] }"
     />
 
@@ -163,15 +240,51 @@ const ganttModel = computed(() => {
     <!-- 1. KPI 数据块 -->
     <div v-if="widget.type === 'kpi_card'" style="padding: 4px 0">
       <div class="kpi-value" style="font-size: 28px; font-weight: 700; color: var(--text)">
-        {{ kpiData ? kpiData.value.toLocaleString('zh-CN') : '0' }}
-        <span style="font-size: 14px; font-weight: 500; color: var(--muted)">{{ kpiData?.unit || '' }}</span>
+        {{ scalarData ? scalarData.value.toLocaleString('zh-CN') : '0' }}
+        <span style="font-size: 14px; font-weight: 500; color: var(--muted)">{{ scalarData?.unit || '' }}</span>
       </div>
-      <div style="font-size: 12px; color: var(--muted); margin-top: 6px">{{ kpiData?.sub || '暂无统计明细' }}</div>
+      <div style="font-size: 12px; color: var(--muted); margin-top: 6px">{{ scalarData?.sub || '暂无统计明细' }}</div>
+      <div v-if="widget.visual?.targetValue" style="margin-top: 10px">
+        <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 3px">
+          <span>目标值：{{ widget.visual.targetValue.toLocaleString('zh-CN') }}</span>
+          <span>{{ gaugeModel.pct }}%</span>
+        </div>
+        <div style="height: 6px; background: var(--fill); border-radius: 99px; overflow: hidden">
+          <div :style="{ width: `${gaugeModel.pct}%`, height: '100%', background: TONE_COLOR[widget.tone || 'brand'] }" />
+        </div>
+      </div>
     </div>
 
-    <!-- 2. 进度条组 -->
+    <!-- 2. 环形仪表盘 -->
+    <div v-else-if="widget.type === 'gauge_ring'" style="display: flex; align-items: center; gap: 16px; padding: 4px 0">
+      <svg width="112" height="112" viewBox="0 0 112 112" style="flex-shrink: 0">
+        <circle cx="56" cy="56" :r="gaugeModel.r" fill="none" stroke="#eef2f8" stroke-width="10" />
+        <circle
+          cx="56"
+          cy="56"
+          :r="gaugeModel.r"
+          fill="none"
+          :stroke="gaugeModel.stroke"
+          stroke-width="10"
+          stroke-linecap="round"
+          :stroke-dasharray="gaugeModel.circ"
+          :stroke-dashoffset="gaugeModel.dashOffset"
+          transform="rotate(-90 56 56)"
+        />
+        <text x="56" y="61" text-anchor="middle" font-size="18" font-weight="700" fill="#1d2129">{{ gaugeModel.pct }}%</text>
+      </svg>
+      <div style="font-size: 12px; display: grid; gap: 4px">
+        <div style="font-size: 16px; font-weight: 700" class="num">
+          {{ gaugeModel.val.toLocaleString('zh-CN') }} {{ scalarData?.unit || '%' }}
+        </div>
+        <div style="color: var(--muted)">{{ scalarData?.sub || '仪表盘统计' }}</div>
+        <div v-if="gaugeModel.target" style="color: var(--text-2)">目标基准：{{ gaugeModel.target.toLocaleString('zh-CN') }}</div>
+      </div>
+    </div>
+
+    <!-- 3. 进度条组 -->
     <div v-else-if="widget.type === 'progress_bar'" style="display: grid; gap: 10px">
-      <div v-if="progressItems.length === 0" style="color: var(--muted); font-size: 13px">暂无标段数据</div>
+      <div v-if="progressItems.length === 0" style="color: var(--muted); font-size: 13px">暂无统计数据</div>
       <div v-for="it in progressItems" :key="it.label">
         <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px">
           <span>{{ it.label }}</span>
@@ -190,33 +303,67 @@ const ganttModel = computed(() => {
       </div>
     </div>
 
-    <!-- 3. 柱状图 -->
-    <div v-else-if="widget.type === 'bar_chart'" style="display: grid; gap: 8px">
+    <!-- 4. 柱状 / 条形图（支持横向与纵向自由切换） -->
+    <div v-else-if="widget.type === 'bar_chart'">
       <div v-if="seriesData.length === 0" style="color: var(--muted); font-size: 13px">暂无统计数据</div>
-      <div v-for="(d, idx) in seriesData" :key="d.label" style="display: grid; grid-template-columns: 110px 1fr 70px; gap: 8px; align-items: center; font-size: 12px">
-        <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ d.label }}</span>
-        <div style="height: 12px; background: var(--fill); border-radius: 4px; overflow: hidden">
-          <div :style="{ width: `${(d.value / maxSeriesVal) * 100}%`, height: '100%', background: PALETTE[idx % PALETTE.length] }" />
+      <!-- 纵向柱状图 -->
+      <div
+        v-else-if="widget.visual?.orientation === 'vertical'"
+        style="display: flex; align-items: flex-end; gap: 12px; height: 185px; padding-top: 22px; overflow-x: auto"
+      >
+        <div
+          v-for="(d, idx) in seriesData"
+          :key="d.label"
+          style="flex: 1; min-width: 48px; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px"
+        >
+          <span class="num" style="font-size: 11px; color: var(--text-2)">{{ d.value.toLocaleString('zh-CN') }}</span>
+          <div
+            :style="{
+              width: '28px',
+              height: `${Math.max(4, (d.value / maxSeriesVal) * 125)}px`,
+              background: PALETTE[idx % PALETTE.length],
+              borderRadius: '4px 4px 0 0',
+            }"
+          />
+          <span style="font-size: 11px; color: var(--muted); text-align: center; max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+            {{ d.label }}
+          </span>
         </div>
-        <span class="num" style="text-align: right">{{ d.value.toLocaleString('zh-CN') }}</span>
+      </div>
+      <!-- 横向条形图 -->
+      <div v-else style="display: grid; gap: 8px">
+        <div
+          v-for="(d, idx) in seriesData"
+          :key="d.label"
+          style="display: grid; grid-template-columns: 110px 1fr 78px; gap: 8px; align-items: center; font-size: 12px"
+        >
+          <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ d.label }}</span>
+          <div style="height: 12px; background: var(--fill); border-radius: 4px; overflow: hidden">
+            <div :style="{ width: `${(d.value / maxSeriesVal) * 100}%`, height: '100%', background: PALETTE[idx % PALETTE.length] }" />
+          </div>
+          <span class="num" style="text-align: right">{{ d.value.toLocaleString('zh-CN') }}</span>
+        </div>
       </div>
     </div>
 
-    <!-- 4. 饼图/环状图 -->
+    <!-- 5. 饼图 / 环状图（支持空心与实心切换） -->
     <div v-else-if="widget.type === 'pie_donut'" style="display: flex; align-items: center; gap: 20px; flex-wrap: wrap">
       <div
         :style="{
           width: '132px',
           height: '132px',
           borderRadius: '50%',
-          background: donutGradient,
+          background: pieGradient,
           display: 'grid',
           placeItems: 'center',
           flexShrink: 0,
         }"
       >
-        <div style="width: 78px; height: 78px; border-radius: 50%; background: #fff; display: grid; place-items: center; font-size: 11px; color: var(--muted)">
-          共 {{ seriesData.length }} 类
+        <div
+          v-if="isDonut"
+          style="width: 76px; height: 76px; border-radius: 50%; background: #fff; display: grid; place-items: center; font-size: 11px; color: var(--muted)"
+        >
+          共 {{ seriesData.length }} 项
         </div>
       </div>
       <div style="flex: 1; display: grid; gap: 6px; min-width: 150px">
@@ -231,22 +378,22 @@ const ganttModel = computed(() => {
       </div>
     </div>
 
-    <!-- 5. 折线趋势图 -->
+    <!-- 6. 折线 / 面积图 -->
     <div v-else-if="widget.type === 'trend_line'">
-      <div v-if="trendPoints.list.length === 0" style="color: var(--muted); font-size: 13px">暂无月度趋势数据</div>
+      <div v-if="trendPoints.list.length === 0" style="color: var(--muted); font-size: 13px">暂无趋势数据</div>
       <svg v-else viewBox="0 0 460 170" style="width: 100%; height: 170px">
-        <line x1="25" y1="130" x2="435" y2="130" stroke="#e5eaf2" />
+        <line x1="25" y1="128" x2="435" y2="128" stroke="#e5eaf2" />
+        <polygon v-if="widget.visual?.area && trendPoints.areaPts" :points="trendPoints.areaPts" fill="rgba(22, 93, 255, 0.14)" />
         <polyline fill="none" stroke="#165dff" stroke-width="2.5" :points="trendPoints.outPts" />
-        <polyline fill="none" stroke="#00b42a" stroke-width="2.5" :points="trendPoints.payPts" />
-        <g v-for="pt in trendPoints.list" :key="pt.month">
-          <circle :cx="pt.x" :cy="pt.yOut" r="4" fill="#165dff" />
-          <circle :cx="pt.x" :cy="pt.yPay" r="4" fill="#00b42a" />
-          <text :x="pt.x" y="150" text-anchor="middle" font-size="10" fill="#86909c">{{ pt.month }}</text>
+        <polyline v-if="trendPoints.hasSecondary" fill="none" stroke="#00b42a" stroke-width="2.5" :points="trendPoints.payPts" />
+        <g v-for="pt in trendPoints.list" :key="pt.label">
+          <circle :cx="pt.x" :cy="pt.y1" r="4" fill="#165dff" />
+          <text :x="pt.x" y="148" text-anchor="middle" font-size="10" fill="#86909c">{{ pt.label }}</text>
         </g>
       </svg>
     </div>
 
-    <!-- 6. 甘特图 / 时间轴 -->
+    <!-- 7. 甘特图 / 时间轴 -->
     <div v-else-if="widget.type === 'gantt_timeline'" style="display: grid; gap: 8px">
       <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--muted)">
         <span>起始：{{ ganttModel.minLabel }}</span>
@@ -290,7 +437,7 @@ const ganttModel = computed(() => {
       </div>
     </div>
 
-    <!-- 7. 待办与风险预警列表 -->
+    <!-- 8. 待办与风险预警列表 -->
     <div v-else-if="widget.type === 'alert_feed'" style="display: grid; gap: 8px; max-height: 240px; overflow-y: auto">
       <div v-if="!metrics?.alerts?.length" style="color: var(--ok); font-size: 13px">✓ 当前无到期或逾期预警事项</div>
       <div
@@ -306,9 +453,27 @@ const ganttModel = computed(() => {
       </div>
     </div>
 
-    <!-- 8. 汇总矩阵表 -->
-    <div v-else-if="widget.type === 'summary_table'" class="table-wrap" style="max-height: 240px">
-      <table class="data-table">
+    <!-- 9. 动态汇总 / 明细表 -->
+    <div v-else-if="widget.type === 'summary_table'" class="table-wrap" style="max-height: 250px">
+      <table v-if="queryResult?.rows" class="data-table">
+        <thead>
+          <tr>
+            <th v-for="col in queryResult.columns || []" :key="col.key">{{ col.label }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-if="!queryResult.rows.length">
+            <td :colspan="(queryResult.columns || []).length || 1" style="text-align: center; color: var(--muted)">暂无符合条件记录</td>
+          </tr>
+          <tr v-for="(r, idx) in queryResult.rows" :key="idx">
+            <td v-for="col in queryResult.columns || []" :key="col.key">
+              {{ typeof r[col.key] === 'number' ? Number(r[col.key]).toLocaleString('zh-CN') : r[col.key] ?? '—' }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+
+      <table v-else class="data-table">
         <thead>
           <tr>
             <th>标段</th>
