@@ -18,3 +18,8 @@
 - `npm test`：Vitest 7 项端到端集成测试（556ms）全部通过（零配置空白启动与 Setup Wizard、AES-256-GCM 配置中心加密与存储探针、动态 Excel 模板与智能列映射自动增字段、两级 RBAC 与标段隔离 403 拦截、进度单向流转与月度结算双比例服务端重算防重、可编排看板与 Agent 本地兜底及 Zod 拦截、跨表健康体检）。
 - 生产同源静态服务实测：`node apps/server/dist/index.js` 空库拉起后 `GET /`（HTTP 200）与 `GET /api/v1/system/public-config`（HTTP 200，`initialized: false`）均正常。
 - 解耦静态审计：`apps/` 与 `packages/` 零旧项目环境 ID、Base Token、路网代理及特定行业硬编码残留。
+
+## [2026-12-04] milestone | 新增完全脱敏通用教学示例项目与配套样本 Excel 包
+- 新增 `apps/server/src/modules/demo.ts`（`POST /api/v1/projects/demo-seed`），生成无地域性通用工程项目 `DEMO-2026-01`（3 标段、10 项清单、12 个作业区段、2 套总览视图、9 类台账含预警与 A4 通知书、2 笔月度结算）。
+- 在 `apps/web/src/views/ProjectsView.vue` 新增一键加载教学示例项目入口。
+- 新增 `tools/generate-demo-samples.ts` 与 `samples/demo-project/`（含 4 份标准 `.xlsx` 教学样板表及说明手册），并更新 `platform.test.ts` 第 8 项集成测试。

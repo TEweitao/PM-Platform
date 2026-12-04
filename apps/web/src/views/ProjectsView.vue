@@ -115,6 +115,25 @@ async function createProject() {
     creating.value = false;
   }
 }
+
+const seedingDemo = ref(false);
+
+async function loadDemoProject() {
+  seedingDemo.value = true;
+  try {
+    const res = await apiRequest<{ id: string; alreadyExists: boolean }>('/api/v1/projects/demo-seed', {
+      method: 'POST',
+      body: {},
+    });
+    await store.loadProjects();
+    store.toast(res.alreadyExists ? '教学示例项目已存在，正在为您进入...' : '教学示例项目已生成！', 'ok');
+    router.push(`/p/${res.id}/dashboard`);
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  } finally {
+    seedingDemo.value = false;
+  }
+}
 </script>
 
 <template>
@@ -126,15 +145,27 @@ async function createProject() {
           多项目独立隔离空间。您可以随时在空白状态新建通用工程项目并自定义其业务字段与结算规则。
         </p>
       </div>
-      <button class="btn btn-primary" @click="openWizard">+ 新建工程项目</button>
+      <div style="display: flex; gap: 8px; flex-wrap: wrap">
+        <button class="btn" :disabled="seedingDemo" @click="loadDemoProject">
+          {{ seedingDemo ? '正在加载示例...' : '📘 一键加载教学示例项目' }}
+        </button>
+        <button class="btn btn-primary" @click="openWizard">+ 新建工程项目</button>
+      </div>
     </div>
 
     <!-- 空白状态引导 -->
     <div v-if="store.projects.length === 0" class="card" style="text-align: center; padding: 48px 20px">
       <div style="font-size: 40px; margin-bottom: 10px">🏗️</div>
       <h3 style="margin: 0 0 6px">当前暂无工程项目</h3>
-      <p style="margin: 0 0 18px; color: var(--muted)">点击下方按钮启动 4 步向导，从空白状态快速创建您的第一个通用工程项目。</p>
-      <button class="btn btn-primary" @click="openWizard">立即新建第一个项目</button>
+      <p style="margin: 0 0 18px; color: var(--muted)">
+        您可以从空白状态通过 4 步向导创建新项目，或直接一键加载内置的通用教学示例项目体验全流程。
+      </p>
+      <div style="display: flex; gap: 10px; justify-content: center; flex-wrap: wrap">
+        <button class="btn" :disabled="seedingDemo" @click="loadDemoProject">
+          {{ seedingDemo ? '正在加载示例...' : '📘 一键加载教学示例项目' }}
+        </button>
+        <button class="btn btn-primary" @click="openWizard">立即新建第一个项目</button>
+      </div>
     </div>
 
     <!-- 项目卡片列表 -->

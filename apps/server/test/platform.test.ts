@@ -484,4 +484,41 @@ describe('PM-Platform 核心闭环集成测试', () => {
     });
     expect(badDash.statusCode).toBe(400);
   });
+
+  it('8. 一键生成通用教学示例项目(无地域脱敏)及全链路业务自洽校验', async () => {
+    const seed1 = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/projects/demo-seed',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {},
+    });
+    expect(seed1.statusCode).toBe(200);
+    expect(seed1.json().data.alreadyExists).toBe(false);
+    const demoId = seed1.json().data.id as string;
+
+    // 幂等重复调用返回已有项目
+    const seed2 = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/projects/demo-seed',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {},
+    });
+    expect(seed2.statusCode).toBe(200);
+    expect(seed2.json().data.alreadyExists).toBe(true);
+    expect(seed2.json().data.id).toBe(demoId);
+
+    // 校验总览指标、预警、结算预估与可编排视图均已就绪
+    const [dashRes, metricRes, settleEst, supRes] = await Promise.all([
+      appCtx.app.inject({ method: 'GET', url: `/api/v1/projects/${demoId}/dashboards`, headers: { authorization: `Bearer ${adminToken}` } }),
+      appCtx.app.inject({ method: 'GET', url: `/api/v1/projects/${demoId}/dashboards/metrics`, headers: { authorization: `Bearer ${adminToken}` } }),
+      appCtx.app.inject({ method: 'GET', url: `/api/v1/projects/${demoId}/settlement/estimate`, headers: { authorization: `Bearer ${adminToken}` } }),
+      appCtx.app.inject({ method: 'GET', url: `/api/v1/projects/${demoId}/ledgers/supervision`, headers: { authorization: `Bearer ${adminToken}` } }),
+    ]);
+
+    expect(dashRes.json().data.views.length).toBe(2);
+    expect(metricRes.json().data.kpis.total_settled_pay.value).toBeGreaterThan(0);
+    expect(metricRes.json().data.alerts.length).toBeGreaterThanOrEqual(2);
+    expect(settleEst.json().data.estimates.length).toBe(2);
+    expect(supRes.json().data.length).toBe(2);
+  });
 });

@@ -26,6 +26,13 @@ npm run build
 npm test
 ```
 
+## 教学示例项目与快速体验
+
+为降低本地试用与测试成本，仓库内置了一套完全通用、无地域性信息的脱敏教学示例项目（`DEMO-2026-01`）：
+
+- **一键加载**：登录后在「工程项目门户」点击 **「📘 一键加载教学示例项目」**，即可秒级生成包含 3 个标段、10 项清单、12 个作业区段、多套总览视图、9 类台账（含 A4 通知书）与月度结算记录的完整工程项目。
+- **手工导入样板包**：[samples/demo-project/README.md](samples/demo-project/README.md) 随仓附带 4 份标准 `.xlsx` 教学样板文件（清单字典、作业区段、单元工程量明细、月度结算核验明细），也可随时运行 `npm run demo:samples` 重新生成。
+
 ## 文档与知识库
 
 - 架构与部署手册：[docs/architecture-and-deployment.md](docs/architecture-and-deployment.md)

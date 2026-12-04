@@ -14,6 +14,7 @@
     "typecheck": "npm --workspace=@pmp/shared run typecheck && npm --workspace=@pmp/server run typecheck && npm --workspace=@pmp/web run typecheck",
     "build": "npm --workspace=@pmp/shared run build && npm --workspace=@pmp/web run build && npm --workspace=@pmp/server run build",
     "test": "npm --workspace=@pmp/server run test",
+    "demo:samples": "npx tsx tools/generate-demo-samples.ts",
     "start": "node apps/server/dist/index.js"
   },
   "engines": {
