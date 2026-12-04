@@ -1,0 +1,22 @@
+{
+  "name": "pm-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "通用型工程项目管理平台 (General Engineering Project Management Platform)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev:server",
+    "dev:server": "npm --workspace=@pmp/server run dev",
+    "dev:web": "npm --workspace=@pmp/web run dev",
+    "typecheck": "npm --workspace=@pmp/shared run typecheck && npm --workspace=@pmp/server run typecheck && npm --workspace=@pmp/web run typecheck",
+    "build": "npm --workspace=@pmp/shared run build && npm --workspace=@pmp/web run build && npm --workspace=@pmp/server run build",
+    "test": "npm --workspace=@pmp/server run test",
+    "start": "node apps/server/dist/index.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
