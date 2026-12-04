@@ -13,5 +13,5 @@
 - [topics/architecture.md](topics/architecture.md) — 总体解耦架构、Monorepo 分层、安全与两级 RBAC 设计
 - [topics/data-model.md](topics/data-model.md) — 多项目关系型数据库 Schema（SQLite/PostgreSQL 双驱动）与动态字段设计
 - [topics/config-center.md](topics/config-center.md) — 外部资源加密配置中心与可插拔适配器契约
-- [topics/dashboard-agent.md](topics/dashboard-agent.md) — 声明式总览看板、8 类预设组件与 Agent 智能编排器
+- [topics/dashboard-agent.md](topics/dashboard-agent.md) — 正交动态总览看板（9 类预设组件 × 动态口径）、Agent 智能编排与全平台 AI 查数/登记助手
 - [topics/deployment.md](topics/deployment.md) — 本地开发、Docker Compose 生产部署与离线导入工具

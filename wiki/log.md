@@ -40,3 +40,8 @@
 - 新增零依赖且防 XSS 的 `apps/web/src/utils/markdown.ts`（`renderMarkdown`），支持标题、GFM 表格（含 `.md-table-wrap` 横向滚动容器）、围栏代码块、引用块、列表、分隔线、行内代码及容错空格的加粗/斜体解析。
 - 修复 `apps/web/src/components/AiChatDrawer.vue` 与 `apps/web/src/styles/app.css`：助手消息改为 `.md-body` HTML 排版渲染、覆盖 `.drawer-foot` 右对齐使 `.ai-composer-row` 占满宽度且 `.ai-send-btn` 不折行，并补充消息发送/回复后自动滚底。
 - 通过 `npm run typecheck`、`npm run build`、`npm test`（11/11 通过）及 `:3000` 线上静态资源实测（`HTTP 200`）。
+
+## [2026-12-04] docs | 开源文档全面完善、脱敏巡检与 GitHub 推送就绪
+- 全面升级 `README.md` 与 `CHANGELOG.md`，补齐正交 9 类组件总览驾驶舱、通用 AI 助手（查数/两段式登记/防 XSS Markdown 渲染）及两层 Agent 配置中心、本地启动模式与环境变量完整说明。
+- 扩充 `docs/architecture-and-deployment.md`、`docs/external-integrations.md`、`docs/excel-import-guide.md`，并新增开源 `SECURITY.md` 安全策略文档。
+- 完成 `wiki/index.md` 同步与 `wiki/raw/requirements.md` 公开路径脱敏自检，确保无任何本机路径或密钥泄露风险。

@@ -2,15 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
 ## [1.0.0] - 2026-12-04
 
 ### Added
-- 初始化全栈 TypeScript Monorepo（`@pmp/shared`、`@pmp/server`、`@pmp/web`）。
-- 支持零外部依赖开箱即用：首次启动 Setup Wizard、本地密码登录与 SQLite / PostgreSQL 双驱动自动建表。
-- 支持多项目空白新建向导、`project_id` 数据隔离及「项目角色 RBAC + 标段范围」两级权限拦截。
-- 支持作业单元与工程量清单（BOQ）自定义字段配置、动态 `.xlsx` 示例模板导出与智能列映射导入。
-- 支持本地磁盘与 S3 兼容存储适配器、全屏图纸查看器及按单元批量 ZIP 导出。
-- 落地 11 类登记台账、里程碑矩阵、施工进度与影像画廊、服务端可配置比例月度结算及通用 A4 通知书打印。
-- 落地可编排总览驾驶舱（8 类预设组件含甘特图）与 Agent 智能布局编排器（AI 网关 + 本地规则兜底）。
-- 落地 AES-256-GCM 加密配置中心、外部扩展应用插槽、100 分制跨表健康体检及 Docker Compose 一键部署方案。
-- 内置完全通用脱敏的教学示例项目（门户一键加载）及 `samples/demo-project/` 4 份配套 `.xlsx` 教学导入样板表。
+- **全栈 TypeScript Monorepo 架构**：建立 `@pmp/shared`、`@pmp/server`、`@pmp/web` 三包协同工程，采用前后端同源单端口托管（支持 `@fastify/static` `wildcard` 路由与 SPA 智能回退）。
+- **零外部依赖开箱即用**：内置首次启动 `/setup` 初始化向导、本地账号密码鉴权、`node:sqlite` 零配置开发驱动与 PostgreSQL 16 生产双驱动自动建表迁移（含 `ai_sessions`、`ai_call_logs` 等 24 张数据表）。
+- **原生多项目与两级权限体系**：支持 4 步空白新建项目向导、`project_id` 全链路隔离，以及「项目角色 RBAC + 标段级范围 `section_scopes`」服务端双重拦截。
+- **动态工程模型与 Excel 智能导入导出**：支持作业单元称呼与自定义字段配置、工程量清单（BOQ）扩展字段管理、实时生成项目定制 `.xlsx` 示例模板，以及现成 Excel 智能表头映射与一键自动增字段。
+- **全过程工程业务闭环**：
+  - 单元与清单查询、全屏图纸查看器（缩放/拖拽/轮播）与按单元批量 ZIP 导出；
+  - 11 类可配置全过程台账（含工程变更与监理记录）、里程碑矩阵、施工进度单向推进与影像画廊；
+  - 服务端按项目可配置比例自动重算并防重入账的月度结算、通用 A4 通知书打印与 100 分制跨表健康体检。
+- **正交可编排总览驾驶舱（动态口径 × 多元视觉表达）**：
+  - 落地 9 类零重型依赖组件（数据块 `kpi_card`、环形仪表盘 `gauge_ring`、进度条组 `progress_bar`、柱/条形图 `bar_chart`、饼/环状图 `pie_donut`、折线/面积图 `trend_line`、甘特时间轴 `gantt_timeline`、预警列表 `alert_feed`、汇总明细表 `summary_table`）；
+  - 落地动态聚合查询引擎 `dashboard-query`（7 大工程实体 + 任意 `extra:<key>` 自定义字段筛选/分组 + 4 类统计口径）与所见即所得新建/编辑卡片工作室（`WidgetBuilderModal`），支持完整 12 列响应式栅格；
+  - 支持自然语言 Agent 动态建卡（`add_widget`）与整版排布（`replace_layout`），未配置大模型时自动启用本地规则兜底。
+- **通用型工程 AI 助手与两层 Agent 配置中心**：
+  - 上线全局悬浮 `AiChatDrawer`，支持 6 大只读查数 Tool、5 大两段式登记草稿 Tool、作业单元消歧按钮、端侧图片压缩与多模态附件识别三态核对框（`recognized` / `missing` / 手改消色）、`/ai/commit` 幂等防重落库、多会话持久化及无密钥本地规则降级；
+  - 自研零依赖、防 XSS 的 `renderMarkdown` 渲染器与自适应底部输入栏，完整呈现 AI 输出的标题、加粗、引用、代码块与可横向滚动 Markdown 表格；
+  - 上线系统级「Agent 配置中心」（`/agent-config`，主模型/识图模型/看板编排模型三密钥 AES-256-GCM 路由、运行护栏与调用审计日志）及项目级 Agent 业务配置页。
+- **外部资源加密配置中心与独立部署套件**：
+  - 支持飞书 OAuth、通用 OIDC、S3/OSS/COS 对象存储（含读写探针）、多渠道 Webhook（飞书/钉钉/企微/HMAC-SHA256）及外部扩展应用插槽；
+  - 交付 `Dockerfile`、`docker-compose.yml`、Caddy/Nginx 反向代理示例、独立离线 Excel/迁移工具及 `11` 项 Vitest 全链路自动化集成测试。
+- **脱敏教学示例项目与工程知识库**：内置无地域性通用示例项目（`DEMO-2026-01`）一键初始化入口、`samples/demo-project/` 4 份标准 `.xlsx` 教学样板文件，以及遵循 `llm-wiki` 规范的技术知识库与追加式开发日志。
