@@ -53,9 +53,14 @@ export async function apiRequest<T = unknown>(
 
 /** 文件 multipart 上传 */
 export async function apiUpload<T = unknown>(url: string, file: File): Promise<T> {
-  const token = getStoredToken();
   const fd = new FormData();
   fd.append('file', file);
+  return apiUploadForm<T>(url, fd);
+}
+
+/** 自定义 FormData 上传（支持附带元字段与文件） */
+export async function apiUploadForm<T = unknown>(url: string, fd: FormData): Promise<T> {
+  const token = getStoredToken();
   const res = await fetch(url, {
     method: 'POST',
     headers: token ? { authorization: `Bearer ${token}` } : {},

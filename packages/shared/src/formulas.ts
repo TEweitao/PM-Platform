@@ -102,3 +102,77 @@ export function calcRatePercent(numerator: number, denominator: number): number 
   const num = toSafeNumber(numerator);
   return round2((num / den) * 100);
 }
+
+/**
+ * 将数字金额转换为规范的人民币中文大写
+ * @param amount 数值金额（保留到分，自动四舍五入）
+ */
+export function toChineseCurrency(amount: number): string {
+  const safe = toSafeNumber(amount);
+  const sign = safe < 0 ? '负' : '';
+  const cents = Math.round(Math.abs(safe) * 100);
+  if (cents === 0) return '零元整';
+
+  const digits = ['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖'];
+  const radices = ['', '拾', '佰', '仟'];
+  const bigRadices = ['', '万', '亿', '兆'];
+
+  const intPart = Math.floor(cents / 100);
+  const jiao = Math.floor((cents % 100) / 10);
+  const fen = cents % 10;
+
+  let intStr = '';
+  if (intPart > 0) {
+    const raw = String(intPart);
+    let zeroCount = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const p = raw.length - 1 - i;
+      const d = Number(raw[i]);
+      const q = Math.floor(p / 4);
+      const r = p % 4;
+      if (d === 0) {
+        zeroCount += 1;
+      } else {
+        if (zeroCount > 0) intStr += digits[0];
+        zeroCount = 0;
+        intStr += digits[d] + radices[r];
+      }
+      if (r === 0 && zeroCount < 4) {
+        intStr += bigRadices[q];
+      }
+    }
+    intStr += '元';
+  }
+
+  let decStr = '';
+  if (jiao === 0 && fen === 0) {
+    decStr = '整';
+  } else {
+    if (jiao > 0) {
+      decStr += digits[jiao] + '角';
+    } else if (intPart > 0) {
+      decStr += '零';
+    }
+    if (fen > 0) {
+      decStr += digits[fen] + '分';
+    }
+  }
+
+  return sign + intStr + decStr;
+}
+
+/**
+ * 将 ISO/短日期字符串格式化为中文日期（如 2026年12月08日）
+ */
+export function formatChineseDate(isoDate?: string | null): string {
+  const raw = (isoDate || '').trim();
+  const match = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(raw);
+  if (match) {
+    return `${match[1]}年${match[2].padStart(2, '0')}月${match[3].padStart(2, '0')}日`;
+  }
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}年${m}月${d}日`;
+}

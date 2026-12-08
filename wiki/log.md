@@ -50,3 +50,9 @@
 - 将本地仓库无损转换回标准 Git SHA-1 对象格式（清理临时 SHA-256 转换分支），对齐重建后的 GitHub 远端主分支以保障广泛生态兼容性。
 - 统一根目录与全 Monorepo 子包版本号至 `v0.1`（`0.1.0`），完善 `package.json` 描述、`README.md` `v0.1` 版本说明及 `CHANGELOG.md` 发布记录。
 - 完成 `npm install --package-lock-only`、`npm run typecheck`、`npm test` 全绿校验，并发布 `v0.1` 标签与 `main` 分支至 `https://github.com/TEweitao/PM-Platform.git`。
+
+## [2026-12-08] feat | 上线自定义文档模板(Word/Excel/HTML)与电子签章中心
+- 扩展 `@pmp/shared`：新增 `DocTemplateRecord`、`DocSealRecord`、`DocGenerationRecord` 等领域类型，以及人民币中文大写 `toChineseCurrency` 与中文日期 `formatChineseDate` 纯函数。
+- 新增数据库表 25~27（`doc_templates`、`doc_seals`、`doc_generations`），覆盖模板版本、电子章授权角色与生成产物 `SHA-256` 指纹。
+- 实现 `apps/server/src/modules/doc-engine.ts` 与 `documents.ts`：支持 `.docx` 跨 Run 合并/表格行循环/`<wp:anchor>` 浮盖电子章、`.xlsx` 行循环顺移合并单元格/`<xdr:oneCellAnchor>` 贴章、HTML/A4 引擎、3 套一键内置样板及标段+角色用章双重鉴权。
+- 新增前端 `seal-canvas.ts`（白底抠红章 + 矢量圆形/椭圆制章）与 `DocumentsView.vue` 四页签工作台，并在 `LedgerView.vue`、`SettlementView.vue` 增加快捷生成入口；新增专题 `topics/document-center.md` 及第 12 项端到端集成测试。

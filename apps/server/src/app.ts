@@ -28,6 +28,7 @@ import { registerDashboardRoutes } from './modules/dashboard.js';
 import { registerHealthRoutes } from './modules/health.js';
 import { registerDemoRoutes } from './modules/demo.js';
 import { registerAiAssistantRoutes } from './modules/ai-assistant.js';
+import { registerDocumentRoutes } from './modules/documents.js';
 
 export interface BuildAppOptions extends CreateDbOptions {
   dataDir?: string;
@@ -69,6 +70,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{ app: Fasti
   registerHealthRoutes(app, ctx);
   registerDemoRoutes(app, ctx);
   registerAiAssistantRoutes(app, ctx);
+  registerDocumentRoutes(app, ctx);
 
   // 生产模式或存在前端构建产物时，同源托管 Vue SPA
   const candidateWebDir =

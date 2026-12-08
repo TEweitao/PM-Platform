@@ -151,6 +151,10 @@ async function auditChange(id: string, decision: '已批准' | '已驳回') {
 function openNoticePrint(id: string) {
   router.push(`/p/${projectId.value}/notice/${id}`);
 }
+
+function openDocCenter(id: string) {
+  router.push(`/p/${projectId.value}/docs?bizType=ledger&bizId=${encodeURIComponent(id)}`);
+}
 </script>
 
 <template>
@@ -204,6 +208,7 @@ function openNoticePrint(id: string) {
               <td class="num">{{ Number(r.amount || 0).toLocaleString('zh-CN') }}</td>
               <td style="display: flex; gap: 6px">
                 <button class="btn btn-sm" @click="openEdit(r)">编辑</button>
+                <button class="btn btn-sm" @click="openDocCenter(String(r.id))">生成文档</button>
                 <button v-if="activeType === 'supervision'" class="btn btn-sm btn-primary" @click="openNoticePrint(String(r.id))">
                   打印A4通知书
                 </button>

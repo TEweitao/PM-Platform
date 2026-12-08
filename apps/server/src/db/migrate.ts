@@ -371,6 +371,72 @@ const DDL_STATEMENTS = [
     created_at TEXT NOT NULL
   )`,
 
+  // 25. 自定义文档模板表
+  `CREATE TABLE IF NOT EXISTS doc_templates (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    category TEXT DEFAULT '通用文书',
+    biz_type TEXT NOT NULL DEFAULT 'general',
+    format TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    file_name TEXT DEFAULT '',
+    storage_driver TEXT DEFAULT 'local',
+    storage_key TEXT DEFAULT '',
+    html_content TEXT DEFAULT '',
+    fields_schema_json TEXT NOT NULL DEFAULT '[]',
+    seal_slots_json TEXT NOT NULL DEFAULT '[]',
+    version INTEGER NOT NULL DEFAULT 1,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+
+  // 26. 项目电子章库表
+  `CREATE TABLE IF NOT EXISTS doc_seals (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    owner_org TEXT DEFAULT '',
+    seal_type TEXT DEFAULT '公章',
+    storage_driver TEXT NOT NULL DEFAULT 'local',
+    storage_key TEXT NOT NULL,
+    width_mm REAL NOT NULL DEFAULT 42,
+    height_mm REAL NOT NULL DEFAULT 42,
+    allowed_roles_json TEXT NOT NULL DEFAULT '["owner_admin"]',
+    require_confirm INTEGER NOT NULL DEFAULT 1,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+
+  // 27. 文档生成与用章归档台账表
+  `CREATE TABLE IF NOT EXISTS doc_generations (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    section_id TEXT,
+    template_id TEXT NOT NULL,
+    template_name TEXT NOT NULL,
+    template_version INTEGER NOT NULL DEFAULT 1,
+    format TEXT NOT NULL,
+    doc_no TEXT DEFAULT '',
+    title TEXT NOT NULL,
+    biz_type TEXT DEFAULT 'general',
+    biz_id TEXT DEFAULT '',
+    file_name TEXT NOT NULL,
+    storage_driver TEXT NOT NULL DEFAULT 'local',
+    storage_key TEXT NOT NULL,
+    attachment_id TEXT DEFAULT '',
+    seal_ids_json TEXT NOT NULL DEFAULT '[]',
+    snapshot_json TEXT NOT NULL DEFAULT '{}',
+    rendered_html TEXT DEFAULT '',
+    file_sha256 TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+
   // 关键高频查询索引
   `CREATE INDEX IF NOT EXISTS idx_sections_proj ON sections(project_id)`,
   `CREATE INDEX IF NOT EXISTS idx_units_proj_sec ON work_units(project_id, section_id)`,
@@ -380,6 +446,9 @@ const DDL_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_audit_proj_time ON audit_logs(project_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_ai_sessions_user ON ai_sessions(project_id, user_id, updated_at)`,
   `CREATE INDEX IF NOT EXISTS idx_ai_logs_time ON ai_call_logs(created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_doc_tpl_proj ON doc_templates(project_id, biz_type)`,
+  `CREATE INDEX IF NOT EXISTS idx_doc_seal_proj ON doc_seals(project_id, is_active)`,
+  `CREATE INDEX IF NOT EXISTS idx_doc_gen_proj ON doc_generations(project_id, created_at)`,
 ];
 
 /**

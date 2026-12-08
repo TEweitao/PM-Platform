@@ -4,13 +4,14 @@
  * @description 月度结算中心：预付款周转看板、已验收未结算单元产值预估、前端 SheetJS 月结表解析核验及服务端防重入账。
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import * as XLSX from 'xlsx';
 import { computeSettlementPayment, round2, toSafeNumber, type SettlementRates } from '@pmp/shared';
 import { apiRequest } from '../api/client';
 import { useAppStore } from '../stores/app';
 
 const route = useRoute();
+const router = useRouter();
 const store = useAppStore();
 const projectId = computed(() => String(route.params.projectId));
 
@@ -138,10 +139,10 @@ async function commitSettlement() {
     <div v-if="activeTab === 'ledger'" class="table-wrap">
       <table class="data-table">
         <thead>
-          <tr><th>月份</th><th>标段</th><th>核定产值</th><th>应付进度款</th><th>预付抵扣</th><th>实付金额</th><th>状态</th></tr>
+          <tr><th>月份</th><th>标段</th><th>核定产值</th><th>应付进度款</th><th>预付抵扣</th><th>实付金额</th><th>状态</th><th>操作</th></tr>
         </thead>
         <tbody>
-          <tr v-if="list.length === 0"><td colspan="7" style="text-align: center; color: var(--muted); padding: 20px">暂无入账结算记录</td></tr>
+          <tr v-if="list.length === 0"><td colspan="8" style="text-align: center; color: var(--muted); padding: 20px">暂无入账结算记录</td></tr>
           <tr v-for="m in list" :key="String(m.id)">
             <td class="num"><strong>{{ m.month }}</strong></td>
             <td>{{ m.section_code }} {{ m.section_name }}</td>
@@ -150,6 +151,11 @@ async function commitSettlement() {
             <td class="num">{{ Number(m.advance_deduction || 0).toLocaleString('zh-CN') }}</td>
             <td class="num"><strong>{{ Number(m.actual_pay || 0).toLocaleString('zh-CN') }}</strong></td>
             <td><span class="tag tag-ok">{{ m.status }}</span></td>
+            <td>
+              <button class="btn btn-sm" @click="router.push(`/p/${projectId}/docs?bizType=settlement&bizId=${m.id}`)">
+                📄 生成结算表
+              </button>
+            </td>
           </tr>
         </tbody>
       </table>

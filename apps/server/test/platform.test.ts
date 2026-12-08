@@ -7,6 +7,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import { buildApp } from '../src/app.js';
 import { resetMasterKeyCache } from '../src/core/crypto.js';
@@ -813,5 +814,237 @@ describe('PM-Platform 核心闭环集成测试', () => {
       url: `/api/v1/projects/${demoId}/ai/sessions/ses_test_1`,
       headers: { authorization: `Bearer ${adminToken}` },
     });
+  });
+
+  it('12. 自定义文档模板(Word/Excel/HTML)、电子章授权控制、中文大写与多格式盖章生成', async () => {
+    // 1) 初始化脱敏示例项目作为上下文数据源
+    const seedRes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/projects/demo-seed',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {},
+    });
+    expect(seedRes.statusCode).toBe(200);
+    const demoId = seedRes.json().data.id as string;
+
+    // 查询示例项目标段、台账与月度结算 ID
+    const [secRes, ledRes, setRes] = await Promise.all([
+      appCtx.app.inject({ method: 'GET', url: `/api/v1/projects/${demoId}/sections`, headers: { authorization: `Bearer ${adminToken}` } }),
+      appCtx.app.inject({ method: 'GET', url: `/api/v1/projects/${demoId}/ledgers/changes`, headers: { authorization: `Bearer ${adminToken}` } }),
+      appCtx.app.inject({ method: 'GET', url: `/api/v1/projects/${demoId}/settlement/summary`, headers: { authorization: `Bearer ${adminToken}` } }),
+    ]);
+    const secId = (secRes.json().data[0]?.id as string) || '';
+    const changeLedgerId = (ledRes.json().data[0]?.id as string) || '';
+    const settlementId = (setRes.json().data.list?.[0]?.id as string) || '';
+    expect(changeLedgerId).toBeTruthy();
+    expect(settlementId).toBeTruthy();
+
+    // 2) 一键导入三套内置样板（HTML 通知书 / Word 变更单 / Excel 结算表）
+    const presetRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/docs/templates/preset`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { preset: 'all' },
+    });
+    expect(presetRes.statusCode).toBe(200);
+    const presets = presetRes.json().data as Array<{ id: string; format: string }>;
+    expect(presets.length).toBe(3);
+
+    const htmlTplId = presets.find((p) => p.format === 'html')!.id;
+    const docxTplId = presets.find((p) => p.format === 'docx')!.id;
+    const xlsxTplId = presets.find((p) => p.format === 'xlsx')!.id;
+
+    // 3) 测试自定义 Word 模板上传：刻意将 {{project.name}} 拆成多个 <w:r><w:t>，校验 Run 合并归一化识别
+    const customZip = new JSZip();
+    customZip.file(
+      '[Content_Types].xml',
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    );
+    customZip.file(
+      '_rels/.rels',
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+    );
+    customZip.file(
+      'word/document.xml',
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>项目：</w:t></w:r><w:r><w:t>{{project.</w:t></w:r><w:r><w:t>name}}</w:t></w:r><w:r><w:t> 金额大写：{{ledger.amount_cn}} 盖章：{{%seal:owner}}</w:t></w:r></w:p></w:body></w:document>',
+    );
+    const customDocxBuf = Buffer.from(await customZip.generateAsync({ type: 'nodebuffer' }));
+
+    const buildMultipart = (fields: Record<string, string>, file?: { name: string; contentType: string; buf: Buffer }) => {
+      const boundary = '----pmpTestBoundary7e12a';
+      const chunks: Buffer[] = [];
+      for (const [k, v] of Object.entries(fields)) {
+        chunks.push(
+          Buffer.from(
+            `--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`,
+            'utf8',
+          ),
+        );
+      }
+      if (file) {
+        chunks.push(
+          Buffer.from(
+            `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${file.name}"\r\nContent-Type: ${file.contentType}\r\n\r\n`,
+            'utf8',
+          ),
+        );
+        chunks.push(file.buf);
+        chunks.push(Buffer.from('\r\n', 'utf8'));
+      }
+      chunks.push(Buffer.from(`--${boundary}--\r\n`, 'utf8'));
+      return { body: Buffer.concat(chunks), contentType: `multipart/form-data; boundary=${boundary}` };
+    };
+
+    const tplForm = buildMultipart(
+      { name: '跨Run拆分测试模板', bizType: 'ledger' },
+      { name: 'split-run.docx', contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buf: customDocxBuf },
+    );
+    const uploadTplRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/docs/templates`,
+      headers: { authorization: `Bearer ${adminToken}`, 'content-type': tplForm.contentType },
+      payload: tplForm.body,
+    });
+    expect(uploadTplRes.statusCode).toBe(200);
+    const parsedFields = uploadTplRes.json().data.fieldsSchema as Array<{ placeholder: string }>;
+    const parsedSeals = uploadTplRes.json().data.sealSlots as Array<{ code: string }>;
+    expect(parsedFields.some((f) => f.placeholder === 'project.name')).toBe(true);
+    expect(parsedFields.some((f) => f.placeholder === 'ledger.amount_cn')).toBe(true);
+    expect(parsedSeals.some((s) => s.code === 'owner')).toBe(true);
+
+    // 4) 上传透明 PNG 电子章（仅授权 owner_admin 与 owner_staff）
+    const tinyPng = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cf00000205010283795b770000000049454e44ae426082',
+      'hex',
+    );
+    const sealForm = buildMultipart(
+      { name: '建设单位工程专用章', ownerOrg: '建设单位', allowedRoles: JSON.stringify(['owner_admin', 'owner_staff']), widthMm: '40', heightMm: '40' },
+      { name: 'owner_seal.png', contentType: 'image/png', buf: tinyPng },
+    );
+    const sealRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/docs/seals`,
+      headers: { authorization: `Bearer ${adminToken}`, 'content-type': sealForm.contentType },
+      payload: sealForm.body,
+    });
+    expect(sealRes.statusCode).toBe(200);
+    const ownerSealId = sealRes.json().data.id as string;
+
+    // 5) 新增一名监理工程师(supervisor)账号，验证拥有文档写权限但不可越权加盖仅属发包人的电子章 -> 403 FORBIDDEN_SEAL
+    const supCreateRes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/system/users',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { username: 'sup_user_doc', displayName: '监理测试', password: 'PassWord123!' },
+    });
+    expect(supCreateRes.statusCode).toBe(200);
+    const supUserId = supCreateRes.json().data.id as string;
+
+    const supMemberRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/members`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { userId: supUserId, roleCode: 'supervisor', sectionScopes: ['ALL'] },
+    });
+    expect(supMemberRes.statusCode).toBe(200);
+    const supLogin = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'sup_user_doc', password: 'PassWord123!' },
+    });
+    const supToken = supLogin.json().data.token as string;
+
+    const forbiddenSealRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/docs/generate`,
+      headers: { authorization: `Bearer ${supToken}` },
+      payload: {
+        templateId: htmlTplId,
+        bizType: 'ledger',
+        bizId: changeLedgerId,
+        sealBindings: { owner: ownerSealId },
+      },
+    });
+    expect(forbiddenSealRes.statusCode).toBe(403);
+    expect(forbiddenSealRes.json().code).toBe('FORBIDDEN_SEAL');
+
+    // 6) 管理员生成带章 Word(.docx) 变更单并解压校验产物 XML、人民币大写、循环行与嵌入 PNG 锚点
+    const genDocx = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/docs/generate`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        templateId: docxTplId,
+        bizType: 'ledger',
+        bizId: changeLedgerId,
+        values: { 'ledger.amount': '12580.5', 'ledger.amount_cn': '壹万贰仟伍佰捌拾元伍角' },
+        items: [
+          { boq_code: 'BOQ-01', boq_name: '示范管道敷设', quantity: 10, amount: 8500 },
+          { boq_code: 'BOQ-02', boq_name: '检查井砌筑', quantity: 2, amount: 4080.5 },
+        ],
+        sealBindings: { owner: ownerSealId },
+        archiveToAttachment: true,
+      },
+    });
+    expect(genDocx.statusCode).toBe(200);
+    const docxGenData = genDocx.json().data;
+    expect(docxGenData.attachmentId).toBeTruthy();
+    expect(docxGenData.fileSha256).toHaveLength(64);
+
+    const dlDocx = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${demoId}/docs/generations/${docxGenData.id}/download`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(dlDocx.statusCode).toBe(200);
+    const outDocxZip = await JSZip.loadAsync(dlDocx.rawPayload);
+    const outDocXml = await outDocxZip.files['word/document.xml'].async('string');
+    expect(outDocXml).toContain('壹万贰仟伍佰捌拾元伍角');
+    expect(outDocXml).toContain('示范管道敷设');
+    expect(outDocXml).toContain('检查井砌筑');
+    expect(outDocXml).toContain('<wp:anchor');
+    expect(outDocXml).not.toContain('{{%seal:owner}}');
+    expect(Object.keys(outDocxZip.files).some((f) => f.startsWith('word/media/pmp_seal_'))).toBe(true);
+
+    // 7) 管理员生成带章 Excel(.xlsx) 月度结算表并解压校验多行顺移、单元格值与浮盖绘图锚点
+    const genXlsx = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/docs/generate`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        templateId: xlsxTplId,
+        bizType: 'settlement',
+        bizId: settlementId,
+        items: [
+          { boq_code: 'S-01', boq_name: '路灯立杆安装', unit_price: 1200, quantity: 5, amount: 6000 },
+          { boq_code: 'S-02', boq_name: '电缆直埋', unit_price: 80, quantity: 100, amount: 8000 },
+        ],
+        sealBindings: { owner: ownerSealId },
+      },
+    });
+    expect(genXlsx.statusCode).toBe(200);
+    const xlsxGenId = genXlsx.json().data.id as string;
+    const dlXlsx = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${demoId}/docs/generations/${xlsxGenId}/download`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(dlXlsx.statusCode).toBe(200);
+    const outXlsxZip = await JSZip.loadAsync(dlXlsx.rawPayload);
+    const sheet1Xml = await outXlsxZip.files['xl/worksheets/sheet1.xml'].async('string');
+    expect(sheet1Xml).toContain('路灯立杆安装');
+    expect(sheet1Xml).toContain('电缆直埋');
+    expect(sheet1Xml).toContain('<drawing r:id=');
+    expect(Object.keys(outXlsxZip.files).some((f) => f.startsWith('xl/media/pmp_seal_'))).toBe(true);
+    const drawingKey = Object.keys(outXlsxZip.files).find((f) => /^xl\/drawings\/drawing\d+\.xml$/.test(f))!;
+    const drawingXml = await outXlsxZip.files[drawingKey].async('string');
+    expect(drawingXml).toContain('<xdr:oneCellAnchor>');
+
+    // 8) 验证用章审计日志留痕
+    const auditLogs = await appCtx.ctx.db.query<{ action: string; summary: string }>(
+      'SELECT action, summary FROM audit_logs WHERE project_id = ? AND action = ?',
+      [demoId, 'DOC_GENERATE_WITH_SEAL'],
+    );
+    expect(auditLogs.length).toBeGreaterThanOrEqual(2);
   });
 });

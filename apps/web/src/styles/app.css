@@ -719,3 +719,73 @@ table.data-table {
 .md-table-wrap tr:last-child td {
   border-bottom: 0;
 }
+
+/* 文档模板与电子签章 A4 在线预览与打印样式 */
+.doc-a4-preview-stage {
+  background: var(--fill-2);
+  padding: 18px;
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+.doc-a4-sheet {
+  max-width: 794px;
+  min-height: 520px;
+  margin: 0 auto;
+  padding: 40px 44px;
+  background: #ffffff;
+  color: #111827;
+  font-family: "SimSun", "Songti SC", serif;
+  line-height: 1.85;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.08);
+  border-radius: 4px;
+  overflow-x: auto;
+}
+
+.doc-preview-table,
+.doc-xlsx-preview table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 12px 0;
+  font-size: 13px;
+}
+
+.doc-preview-table td,
+.doc-preview-table th,
+.doc-xlsx-preview td,
+.doc-xlsx-preview th {
+  border: 1px solid #334155;
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.doc-seal-anchor {
+  position: relative;
+  display: inline-block;
+  vertical-align: middle;
+  width: 0;
+  height: 0;
+  overflow: visible;
+}
+
+.doc-seal-img {
+  position: relative;
+  left: -34px;
+  top: -46px;
+  opacity: 0.88;
+  pointer-events: none;
+  mix-blend-mode: multiply;
+}
+
+@media print {
+  .doc-a4-preview-stage {
+    background: transparent !important;
+    padding: 0 !important;
+  }
+
+  .doc-a4-sheet {
+    box-shadow: none !important;
+    padding: 12mm 14mm !important;
+  }
+}

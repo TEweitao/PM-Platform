@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **自定义文档模板与电子签章中心**（`/p/:projectId/docs`）：
+  - 支持用户自主导入 Word（`.docx`）、Excel（`.xlsx`）与 HTML/A4 模板并自动扫描字段映射与盖章槽位（支持 Word 跨 Run 拆分归一化、表格明细循环及 Excel 合并单元格顺移），提供 3 套内置通用工程样板一键加载；
+  - 规格字段支持自动填充项目/标段/单元自定义字段/台账/月度结算与人民币中文大写，生成前支持人工修订与明细增删；
+  - 支持 PNG 透明电子章上传（前端 Canvas 一键抠除白底）与在线矢量制章（圆形五角星章/椭圆工程章），通过 OOXML DrawingML 浮于文字上方嵌入不撑行距，落实角色用章授权控制、同步归档 `attachments` 与产物 `SHA-256` 审计留痕；
+  - 支持高保真在线 A4 预览与浏览器打印/另存 PDF（方案 A），并在台账中心与月度结算页面增加快捷生成入口。
+
 ## [v0.1 (0.1.0)] - 2026-12-04
 
 首个完整可用的通用型工程项目管理平台开源基础版本，实现全业务解耦、空白多项目创建、动态字段与智能导入、正交可编排看板及 AI 查数/登记全链路闭环。

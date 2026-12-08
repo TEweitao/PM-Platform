@@ -378,3 +378,108 @@ export interface AiSessionRecord {
   drafts: AiDraftCard[];
   updatedAt: string;
 }
+
+/** 支持的自定义文档模板格式 */
+export type DocTemplateFormat = 'docx' | 'xlsx' | 'html';
+
+/** 文档模板适用业务实体范围 */
+export type DocBizType = 'general' | 'project' | 'section' | 'unit' | 'ledger' | 'settlement';
+
+/** 文档占位符字段映射绑定定义 */
+export interface DocFieldBinding {
+  /** 模板中的占位符键名（例如 project.name 或 ledger.amount_cn） */
+  placeholder: string;
+  /** 字段中文显示标签 */
+  label: string;
+  /** 绑定数据源路径（如 project.name / unit.extra.location / 空串表示人工填写） */
+  sourcePath: string;
+  /** 默认填充值 */
+  defaultValue?: string;
+  /** 是否必填 */
+  required?: boolean;
+  /** 是否属于明细行循环内部字段（位于 {{#items}}...{{/items}} 中） */
+  isLoopItem?: boolean;
+}
+
+/** 文档电子章盖章槽位定义 */
+export interface DocSealSlot {
+  /** 槽位编码（例如 owner / supervisor，对应模板中的 {{%seal:owner}}） */
+  code: string;
+  /** 槽位显示名称 */
+  label: string;
+  /** 默认推荐加盖的印章 ID */
+  defaultSealId?: string;
+  /** 盖章宽度（毫米），未填取印章默认尺寸 */
+  widthMm?: number;
+  /** 盖章高度（毫米） */
+  heightMm?: number;
+}
+
+/** 文档变量字典条目 */
+export interface DocVariableItem {
+  path: string;
+  label: string;
+  group: string;
+  sample?: string;
+}
+
+/** 自定义文档模板记录 */
+export interface DocTemplateRecord {
+  id: string;
+  projectId: string;
+  name: string;
+  category: string;
+  bizType: DocBizType;
+  format: DocTemplateFormat;
+  description: string;
+  fileName: string;
+  htmlContent?: string;
+  fieldsSchema: DocFieldBinding[];
+  sealSlots: DocSealSlot[];
+  version: number;
+  isActive: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 项目电子章记录 */
+export interface DocSealRecord {
+  id: string;
+  projectId: string;
+  name: string;
+  ownerOrg: string;
+  sealType: string;
+  widthMm: number;
+  heightMm: number;
+  allowedRoles: ProjectRoleCode[];
+  requireConfirm: boolean;
+  isActive: boolean;
+  canUse?: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 文档生成与用章台账记录 */
+export interface DocGenerationRecord {
+  id: string;
+  projectId: string;
+  sectionId?: string | null;
+  templateId: string;
+  templateName: string;
+  templateVersion: number;
+  format: DocTemplateFormat;
+  docNo: string;
+  title: string;
+  bizType: string;
+  bizId: string;
+  fileName: string;
+  attachmentId?: string;
+  sealIds: string[];
+  snapshot: Record<string, unknown>;
+  renderedHtml: string;
+  fileSha256: string;
+  createdBy: string;
+  createdAt: string;
+}
