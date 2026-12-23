@@ -7,7 +7,10 @@ import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
+  ALL_MODULE_KEYS,
+  BUILTIN_ROLE_CODES,
   DEFAULT_DASHBOARD_LAYOUT,
+  PROJECT_ROLE_LABELS,
   createDefaultPhotoWatermarkConfig,
   createDefaultProjectSettings,
   createDefaultRolePermissions,
@@ -15,6 +18,7 @@ import {
   type ModuleKey,
   type ProjectRoleCode,
   type ProjectSettings,
+  type UserPermissionOverrides,
 } from '@pmp/shared';
 import { nowTimestamp } from '../db/client.js';
 import { requireProjectModule, requireUser, writeAuditLog, type AppContext } from '../core/context.js';
@@ -424,15 +428,26 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
 
     const schema = z.object({
       userId: z.string().min(1),
-      roleCode: z.enum(['owner_admin', 'owner_staff', 'supervisor', 'contractor_pm', 'contractor_doc']),
+      roleCode: z.string().min(2).max(40),
       sectionScopes: z.array(z.string().min(1)).min(1),
       status: z.enum(['active', 'disabled']).default('active'),
+      unitName: z.string().max(120).optional(),
     });
     const parsed = schema.safeParse(req.body || {});
     if (!parsed.success) {
       return reply.code(400).send({ ok: false, code: 'VALIDATION', msg: parsed.error.issues[0]?.message || '参数无效' });
     }
     const d = parsed.data;
+    const isBuiltin = (BUILTIN_ROLE_CODES as readonly string[]).includes(d.roleCode);
+    if (!isBuiltin) {
+      const customRole = await ctx.db.queryOne(
+        'SELECT id FROM project_custom_roles WHERE project_id = ? AND role_code = ?',
+        [projectId, d.roleCode],
+      );
+      if (!customRole) {
+        return reply.code(400).send({ ok: false, code: 'INVALID_ROLE', msg: `角色编码 [${d.roleCode}] 不存在` });
+      }
+    }
     const now = nowTimestamp();
     await ctx.db.run(
       `INSERT INTO project_members (id, project_id, user_id, role_code, section_scopes_json, status, created_at)
@@ -443,7 +458,145 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
          status = excluded.status`,
       [crypto.randomUUID(), projectId, d.userId, d.roleCode, JSON.stringify(d.sectionScopes), d.status, now],
     );
+    if (d.unitName !== undefined) {
+      await ctx.db.run('UPDATE users SET unit_name = ? WHERE id = ?', [d.unitName.trim(), d.userId]);
+    }
     return { ok: true, data: { saved: true } };
+  });
+
+  /** 查询项目角色定义清单（内置 5 角色 + 自定义角色） */
+  app.get('/api/v1/projects/:projectId/roles', async (req, reply) => {
+    const { projectId } = req.params as { projectId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'admin', 'read');
+    if (!auth) return;
+    const builtins = BUILTIN_ROLE_CODES.map((code) => ({
+      id: `builtin_${code}`,
+      projectId,
+      roleCode: code,
+      roleName: PROJECT_ROLE_LABELS[code] || code,
+      description: '系统内置角色',
+      isBuiltin: true,
+    }));
+    const customs = await ctx.db.query<Record<string, unknown>>(
+      'SELECT * FROM project_custom_roles WHERE project_id = ? ORDER BY created_at ASC',
+      [projectId],
+    );
+    return {
+      ok: true,
+      data: [
+        ...builtins,
+        ...customs.map((c) => ({
+          id: String(c.id),
+          projectId,
+          roleCode: String(c.role_code),
+          roleName: String(c.role_name),
+          description: String(c.description || ''),
+          isBuiltin: false,
+          createdAt: String(c.created_at || ''),
+        })),
+      ],
+    };
+  });
+
+  /** 新增项目自定义角色 */
+  app.post('/api/v1/projects/:projectId/roles', async (req, reply) => {
+    const { projectId } = req.params as { projectId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'admin', 'write');
+    if (!auth) return;
+    const schema = z.object({
+      roleCode: z.string().regex(/^[a-z][a-z0-9_]{1,31}$/, '角色编码须为 2-32 位小写字母、数字或下划线'),
+      roleName: z.string().min(1).max(40),
+      description: z.string().max(200).optional(),
+    });
+    const parsed = schema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return reply.code(400).send({ ok: false, code: 'VALIDATION', msg: parsed.error.issues[0]?.message || '参数无效' });
+    }
+    const { roleCode, roleName, description } = parsed.data;
+    if ((BUILTIN_ROLE_CODES as readonly string[]).includes(roleCode)) {
+      return reply.code(409).send({ ok: false, code: 'DUPLICATE_ROLE', msg: '不能与内置角色编码重名' });
+    }
+    const dup = await ctx.db.queryOne(
+      'SELECT id FROM project_custom_roles WHERE project_id = ? AND role_code = ?',
+      [projectId, roleCode],
+    );
+    if (dup) {
+      return reply.code(409).send({ ok: false, code: 'DUPLICATE_ROLE', msg: `角色编码 [${roleCode}] 已存在` });
+    }
+    const id = crypto.randomUUID();
+    const now = nowTimestamp();
+    await ctx.db.run(
+      'INSERT INTO project_custom_roles (id, project_id, role_code, role_name, description, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [id, projectId, roleCode, roleName.trim(), (description || '').trim(), now],
+    );
+    // 初始化默认权限矩阵（全读不可写，禁止 admin）
+    const initPerms = {} as Record<ModuleKey, { read: boolean; write: boolean }>;
+    for (const k of ALL_MODULE_KEYS) initPerms[k] = { read: k !== 'admin', write: false };
+    await ctx.db.run(
+      `INSERT INTO project_role_permissions (id, project_id, role_code, permissions_json, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(project_id, role_code) DO UPDATE SET permissions_json = excluded.permissions_json, updated_at = excluded.updated_at`,
+      [crypto.randomUUID(), projectId, roleCode, JSON.stringify(initPerms), now],
+    );
+    await writeAuditLog(ctx.db, {
+      projectId,
+      userId: auth.user.id,
+      action: 'ROLE_CREATE',
+      resourceType: 'project_role',
+      resourceId: id,
+      summary: `新建自定义角色「${roleName}」(${roleCode})`,
+    });
+    return { ok: true, data: { id, projectId, roleCode, roleName, description: description || '', isBuiltin: false, createdAt: now } };
+  });
+
+  /** 删除项目自定义角色（禁止删除内置角色） */
+  app.delete('/api/v1/projects/:projectId/roles/:roleCode', async (req, reply) => {
+    const { projectId, roleCode } = req.params as { projectId: string; roleCode: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'admin', 'write');
+    if (!auth) return;
+    if ((BUILTIN_ROLE_CODES as readonly string[]).includes(roleCode)) {
+      return reply.code(400).send({ ok: false, code: 'BUILTIN_PROTECTED', msg: '系统内置角色不允许删除' });
+    }
+    await ctx.db.run('DELETE FROM project_custom_roles WHERE project_id = ? AND role_code = ?', [projectId, roleCode]);
+    await ctx.db.run('DELETE FROM project_role_permissions WHERE project_id = ? AND role_code = ?', [projectId, roleCode]);
+    return { ok: true, data: { deleted: true } };
+  });
+
+  /** 读取单用户模块级特例权限覆写 */
+  app.get('/api/v1/projects/:projectId/members/:userId/overrides', async (req, reply) => {
+    const { projectId, userId } = req.params as { projectId: string; userId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'admin', 'read');
+    if (!auth) return;
+    const row = await ctx.db.queryOne<{ overrides_json: string }>(
+      'SELECT overrides_json FROM project_user_overrides WHERE project_id = ? AND user_id = ?',
+      [projectId, userId],
+    );
+    return { ok: true, data: row?.overrides_json ? (JSON.parse(row.overrides_json) as UserPermissionOverrides) : {} };
+  });
+
+  /** 保存单用户模块级特例权限覆写（grant/revoke） */
+  app.put('/api/v1/projects/:projectId/members/:userId/overrides', async (req, reply) => {
+    const { projectId, userId } = req.params as { projectId: string; userId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'admin', 'write');
+    if (!auth) return;
+    const overrides = (req.body || {}) as UserPermissionOverrides;
+    const now = nowTimestamp();
+    await ctx.db.run(
+      `INSERT INTO project_user_overrides (id, project_id, user_id, overrides_json, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(project_id, user_id) DO UPDATE SET overrides_json = excluded.overrides_json, updated_at = excluded.updated_at`,
+      [crypto.randomUUID(), projectId, userId, JSON.stringify(overrides), now],
+    );
+    await writeAuditLog(ctx.db, {
+      projectId,
+      userId: auth.user.id,
+      action: 'USER_OVERRIDE_UPDATE',
+      resourceType: 'project_member',
+      resourceId: userId,
+      summary: `更新成员特例权限微调`,
+      payload: overrides as Record<string, unknown>,
+    });
+    return { ok: true, data: overrides };
   });
 
   /** 删除项目成员 */
@@ -460,11 +613,24 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     const { projectId } = req.params as { projectId: string };
     const auth = await requireProjectModule(ctx, req, reply, projectId, 'admin', 'read');
     if (!auth) return;
-    const rows = await ctx.db.query<{ role_code: ProjectRoleCode; permissions_json: string }>(
-      'SELECT role_code, permissions_json FROM project_role_permissions WHERE project_id = ?',
-      [projectId],
-    );
+    const [rows, customRoles] = await Promise.all([
+      ctx.db.query<{ role_code: ProjectRoleCode; permissions_json: string }>(
+        'SELECT role_code, permissions_json FROM project_role_permissions WHERE project_id = ?',
+        [projectId],
+      ),
+      ctx.db.query<{ role_code: string }>(
+        'SELECT role_code FROM project_custom_roles WHERE project_id = ?',
+        [projectId],
+      ),
+    ]);
     const out = createDefaultRolePermissions();
+    for (const cr of customRoles) {
+      if (!out[cr.role_code]) {
+        const init = {} as Record<ModuleKey, { read: boolean; write: boolean }>;
+        for (const k of ALL_MODULE_KEYS) init[k] = { read: k !== 'admin', write: false };
+        out[cr.role_code] = init;
+      }
+    }
     for (const r of rows) {
       out[r.role_code] = JSON.parse(r.permissions_json) as Record<ModuleKey, { read: boolean; write: boolean }>;
     }

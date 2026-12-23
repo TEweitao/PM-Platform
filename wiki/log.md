@@ -68,3 +68,9 @@
 - 升级文档中心 2.0：模板定义标签与 `/docs/templates/analyze` 智能解析、电子章标段/用户白名单/`scrypt` PIN 口令与一次性授权令牌、`DocSealStudio.vue` 三栏可视化盖章工坊、`pdf-lib` 真实盖章与多页骑缝章 PDF 导出、`VER-` 防伪核验码与作废流程。
 - 新增统一 5 类到期提醒引擎、标段每日速报、单元卡点闭环、五段式项目日报简讯、原生 Node 定时任务心跳调度器（`modules/scheduler.ts`）与 AI 助手 2.0 新工具链（`list_doc_templates`、`query_daily_brief`、`query_scheduled_tasks` 与 4 类新草稿）。
 - 在 `platform.test.ts` 新增第 17~20 项集成测试，并升级全仓版本号至 `0.3.0`。
+
+## [2026-12-23] milestone | 发布 v0.4.0（开放 Agent API + 三层精细权限 + 手册与反馈闭环）
+- 新增 5 张业务表（`api_keys`、`api_access_logs`、`project_custom_roles`、`project_user_overrides`、`user_feedback`），累计 36 张表。
+- 实现 `modules/agent-api.ts`（多租户 API Key、只读 403 熔断、`/api/agent/v1/*` 游标增量与“一图一档”交付档案、`/api-stats` 监控统计）；升级 `core/rbac.ts` 支持自定义角色与单用户 `grant`/`revoke` 微调（非全标段强制禁用 `admin`）。
+- 新增通用版 10 章手册检索（`modules/user-manual.ts`）、反馈工单闭环（`modules/feedback.ts`）、全局弹窗 `HelpFeedbackModal.vue` 并扩充 AI 工具至 11 只读 + 10 草稿。
+- 在 `platform.test.ts` 新增第 21~24 项端到端测试并同步升级版本号至 `0.4.0`。

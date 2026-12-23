@@ -1608,4 +1608,205 @@ describe('PM-Platform 核心闭环集成测试', () => {
     expect(commitIssue.statusCode).toBe(200);
     expect(commitIssue.json().data.jumpUrl).toContain('/daily');
   });
+
+  it('21. 开放 Agent API、多租户 API Key、一图一档交付档案与调用监控', async () => {
+    // 使用教学示例项目验证（具备 3 标段与作业单元）
+    const demoRow = await appCtx.ctx.db.queryOne<{ id: string }>('SELECT id FROM projects WHERE code = ?', ['DEMO-2026-01']);
+    const demoId = demoRow!.id;
+    const units = await appCtx.ctx.db.query<{ id: string; code: string; section_id: string }>('SELECT id, code, section_id FROM work_units WHERE project_id = ? AND section_id IS NOT NULL', [demoId]);
+    const s1Unit = units[0];
+    const s2Unit = units.find((u) => u.section_id !== s1Unit.section_id)!;
+    const scopeSec1Id = s1Unit.section_id;
+
+    // 1) 颁发只读全标段 API Key
+    const roKeyRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/api-keys`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { name: '只读审计密钥', permissionMode: 'read', sectionScopes: ['ALL'] },
+    });
+    expect(roKeyRes.statusCode).toBe(200);
+    const roKey = roKeyRes.json().data.plainKey as string;
+    expect(roKey.startsWith('pmp_live_')).toBe(true);
+
+    // 验证只读查询与游标分页
+    const ovRes = await appCtx.app.inject({ method: 'GET', url: '/api/agent/v1/overview', headers: { 'x-api-key': roKey } });
+    expect(ovRes.statusCode).toBe(200);
+    expect(ovRes.json().data.unitTotal).toBeGreaterThanOrEqual(1);
+
+    const unitsRes = await appCtx.app.inject({ method: 'GET', url: '/api/agent/v1/units?limit=2', headers: { 'x-api-key': roKey } });
+    expect(unitsRes.statusCode).toBe(200);
+    expect(unitsRes.json().data.items.length).toBeLessThanOrEqual(2);
+
+    // 只读密钥写入必须物理熔断 403
+    const writeBlocked = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/agent/v1/units/progress',
+      headers: { 'x-api-key': roKey },
+      payload: { unitCode: s1Unit.code, targetStage: '已完工' },
+    });
+    expect(writeBlocked.statusCode).toBe(403);
+    expect(writeBlocked.json().code).toBe('FORBIDDEN_METHOD');
+
+    // 2) 颁发仅限标段一的读写密钥：本标段档案可导，跨标段 403
+    const rwKeyRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/api-keys`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { name: '标段一协同密钥', permissionMode: 'write', sectionScopes: [scopeSec1Id] },
+    });
+    expect(rwKeyRes.statusCode).toBe(200);
+    const rwKey = rwKeyRes.json().data.plainKey as string;
+
+    const okDossier = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/agent/v1/export/unit-dossier/${encodeURIComponent(s1Unit.code)}`,
+      headers: { authorization: `Bearer ${rwKey}` },
+    });
+    expect(okDossier.statusCode).toBe(200);
+    expect(okDossier.json().data.unit.code).toBe(s1Unit.code);
+
+    const crossDossier = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/agent/v1/export/unit-dossier/${encodeURIComponent(s2Unit.code)}`,
+      headers: { authorization: `Bearer ${rwKey}` },
+    });
+    expect(crossDossier.statusCode).toBe(403);
+    expect(crossDossier.json().code).toBe('FORBIDDEN_SCOPE');
+
+    // 3) 调用监控看板准确统计流水
+    const statsRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${demoId}/api-stats`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(statsRes.statusCode).toBe(200);
+    expect(statsRes.json().data.todayCalls).toBeGreaterThanOrEqual(4);
+    expect(statsRes.json().data.activeKeys).toBeGreaterThanOrEqual(2);
+  });
+
+  it('22. 三层精细权限治理：自定义角色 + 单用户 grant/revoke 覆写 + 受限标段红线', async () => {
+    // 1) 创建自定义角色
+    const roleRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/roles`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { roleCode: 'quality_auditor', roleName: '质量审计员', description: '专项质检角色' },
+    });
+    expect(roleRes.statusCode).toBe(200);
+
+    const rolesList = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/roles`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(rolesList.statusCode).toBe(200);
+    expect(rolesList.json().data.some((r: { roleCode: string }) => r.roleCode === 'quality_auditor')).toBe(true);
+
+    // 2) 为受限用户查询其 userId，对其配置 settlement:read grant、milestones:read revoke 及 admin:read grant(红线必须拦截)
+    const limitedMe = await appCtx.app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: `Bearer ${limitedToken}` } });
+    const limitedUserId = limitedMe.json().data.user.id as string;
+
+    const ovRes = await appCtx.app.inject({
+      method: 'PUT',
+      url: `/api/v1/projects/${projectAId}/members/${limitedUserId}/overrides`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        settlement: { read: 'grant' },
+        milestones: { read: 'revoke' },
+        admin: { read: 'grant', write: 'grant' },
+      },
+    });
+    expect(ovRes.statusCode).toBe(200);
+
+    // 验证 grant 生效
+    const sRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/settlement/summary`,
+      headers: { authorization: `Bearer ${limitedToken}` },
+    });
+    expect(sRes.statusCode).toBe(200);
+
+    // 验证 revoke 生效
+    const mRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/milestones`,
+      headers: { authorization: `Bearer ${limitedToken}` },
+    });
+    expect(mRes.statusCode).toBe(403);
+
+    // 验证受限标段用户即使被 grant 了 admin 依然强制 403 拦截
+    const aRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/api-keys`,
+      headers: { authorization: `Bearer ${limitedToken}` },
+    });
+    expect(aRes.statusCode).toBe(403);
+  });
+
+  it('23. 内置手册检索（RBAC 感知）与用户反馈工单闭环', async () => {
+    // 1) 手册检索命中签章章节并附带权限提示
+    const manualRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/manual?q=${encodeURIComponent('骑缝章')}`,
+      headers: { authorization: `Bearer ${limitedToken}` },
+    });
+    expect(manualRes.statusCode).toBe(200);
+    expect(manualRes.json().data.sections.length).toBeGreaterThanOrEqual(1);
+    expect(manualRes.json().data.sections[0].accessHint).toBeTruthy();
+
+    // 2) 普通用户提报反馈工单
+    const fbCreate = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/feedback`,
+      headers: { authorization: `Bearer ${limitedToken}` },
+      payload: { category: '功能建议', priority: '中', title: '希望增加导出筛选记忆', description: '方便日常巡查' },
+    });
+    expect(fbCreate.statusCode).toBe(200);
+    const fbId = fbCreate.json().data.id as string;
+    expect(fbCreate.json().data.feedbackNo).toMatch(/^FB-\d{8}-[A-F0-9]{4}$/);
+
+    // 3) 管理员回复并置为已解决
+    const fbReply = await appCtx.app.inject({
+      method: 'PATCH',
+      url: `/api/v1/projects/${projectAId}/feedback/${fbId}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { status: '已解决', replyText: '已纳入下一优化版本排期' },
+    });
+    expect(fbReply.statusCode).toBe(200);
+    expect(fbReply.json().data.status).toBe('已解决');
+    expect(fbReply.json().data.replyText).toContain('优化版本');
+  });
+
+  it('24. AI 助手 2.0：问手册检索与反馈工单草稿落库', async () => {
+    resetRateLimiter();
+
+    const askManual = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/ai/chat`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { message: '怎么配置电子章骑缝章和使用手册' },
+    });
+    expect(askManual.statusCode).toBe(200);
+    expect(askManual.json().data.reply).toContain('签章');
+
+    const askFb = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/ai/chat`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { message: '反馈一个Bug报错：表格筛选框文字被遮挡' },
+    });
+    expect(askFb.statusCode).toBe(200);
+    const fbDraft = askFb.json().data.drafts[0];
+    expect(fbDraft.kind).toBe('user_feedback');
+
+    const commitFb = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/ai/commit`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { clientRequestId: fbDraft.clientRequestId, kind: fbDraft.kind, data: fbDraft.data },
+    });
+    expect(commitFb.statusCode).toBe(200);
+    expect(commitFb.json().data.summary).toContain('FB-');
+  });
 });

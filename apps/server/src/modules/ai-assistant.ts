@@ -167,6 +167,46 @@ async function runLocalFallbackChat(
     };
   }
 
+  if (/反馈|报\s*bug|报错|提建议|优化建议|权限申请/i.test(text) && writableKinds.includes('user_feedback')) {
+    const isBug = /bug|报错|异常|错误/i.test(text);
+    const out = await executeToolCall(
+      ctx,
+      projectId,
+      access,
+      settings,
+      'draft_user_feedback',
+      {
+        category: /权限/.test(text) ? '权限申请' : isBug ? 'Bug报错' : '功能建议',
+        priority: /紧急|严重/.test(text) ? '高' : '中',
+        title: text.slice(0, 32),
+        description: text,
+      },
+      attachmentCtx,
+    );
+    if (out.draft) drafts.push(out.draft);
+    toolTrace.push({ tool: 'draft_user_feedback', label: out.label, ok: true, summary: out.summary });
+    return {
+      reply: '已为您起草**用户反馈工单**，确认分类与描述后点击 **「确认提交」** 即可生成工单号并通知管理员。',
+      drafts,
+      candidates,
+      toolTrace,
+    };
+  }
+
+  if (/怎么|如何|使用手册|操作步骤|在哪|找不到|看不到/.test(text) && readTools.includes('search_user_manual')) {
+    const out = await executeToolCall(ctx, projectId, access, settings, 'search_user_manual', { query: text }, attachmentCtx);
+    toolTrace.push({ tool: 'search_user_manual', label: out.label, ok: true, summary: out.summary });
+    const sections = (out.resultForLlm.sections as Array<{ chapterTitle: string; content: string; accessHint: string }>) || [];
+    return {
+      reply: sections.length
+        ? sections.map((s) => `### ${s.chapterTitle}\n${s.content}\n\n> ${s.accessHint}`).join('\n\n')
+        : '暂未在手册中找到直接匹配章节，可点击顶栏「手册与反馈」浏览完整 10 章目录或直接提交反馈。',
+      drafts,
+      candidates,
+      toolTrace,
+    };
+  }
+
   if (/日报|速报/.test(text) && /登记|提交|填报|汇报|上报/.test(text) && writableKinds.includes('daily_report')) {
     const out = await executeToolCall(
       ctx,

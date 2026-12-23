@@ -12,6 +12,7 @@ import {
   type ModuleKey,
   type ProjectAccessContext,
   type ProjectRoleCode,
+  type UserPermissionOverrides,
 } from '@pmp/shared';
 import type { DbClient } from '../db/client.js';
 
@@ -67,11 +68,41 @@ export class RbacService {
       [projectId, member.role_code],
     );
 
-    const rolePerms = customPerm
-      ? (JSON.parse(customPerm.permissions_json) as Record<ModuleKey, { read: boolean; write: boolean }>)
-      : defaults[member.role_code] || defaults.contractor_doc;
+    const fallbackReadOnly = {} as Record<ModuleKey, { read: boolean; write: boolean }>;
+    for (const k of ALL_MODULE_KEYS) fallbackReadOnly[k] = { read: k !== 'admin', write: false };
 
-    // 标段受限用户强制不可操作项目系统管理模块
+    const baseRolePerms = customPerm
+      ? (JSON.parse(customPerm.permissions_json) as Record<ModuleKey, { read: boolean; write: boolean }>)
+      : defaults[member.role_code] || fallbackReadOnly;
+
+    // 拷贝一份避免修改默认对象引用
+    const rolePerms = {} as Record<ModuleKey, { read: boolean; write: boolean }>;
+    for (const k of ALL_MODULE_KEYS) {
+      rolePerms[k] = { read: Boolean(baseRolePerms[k]?.read), write: Boolean(baseRolePerms[k]?.write) };
+    }
+
+    // 三层权限：合并单用户模块级特例覆写 (角色权限 ∪ grant) \ revoke
+    const ovRow = await this.db.queryOne<{ overrides_json: string }>(
+      'SELECT overrides_json FROM project_user_overrides WHERE project_id = ? AND user_id = ?',
+      [projectId, user.id],
+    );
+    if (ovRow?.overrides_json) {
+      try {
+        const overrides = JSON.parse(ovRow.overrides_json) as UserPermissionOverrides;
+        for (const k of ALL_MODULE_KEYS) {
+          const rule = overrides[k];
+          if (!rule) continue;
+          if (rule.read === 'grant') rolePerms[k].read = true;
+          else if (rule.read === 'revoke') rolePerms[k].read = false;
+          if (rule.write === 'grant') rolePerms[k].write = true;
+          else if (rule.write === 'revoke') rolePerms[k].write = false;
+        }
+      } catch {
+        // 忽略损坏覆写 JSON
+      }
+    }
+
+    // 标段受限用户强制不可操作项目系统管理模块（安全红线不可被 grant 突破）
     if (!scopes.includes('ALL')) {
       rolePerms.admin = { read: false, write: false };
     }

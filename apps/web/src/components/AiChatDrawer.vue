@@ -652,6 +652,26 @@ function removeDraft(draftId: string) {
             </div>
           </template>
 
+          <!-- 3.9) 问题反馈工单 -->
+          <template v-else-if="d.kind === 'user_feedback'">
+            <div class="grid-12" style="gap: 8px">
+              <div class="col-4">
+                <label class="field-label">类型</label>
+                <select v-model="(d.data as any).category" class="select" :disabled="d.status === 'committed'">
+                  <option value="Bug报错">Bug报错</option><option value="功能建议">功能建议</option><option value="使用疑问">使用疑问</option><option value="手册纠错">手册纠错</option><option value="权限申请">权限申请</option>
+                </select>
+              </div>
+              <div class="col-3">
+                <label class="field-label">优先级</label>
+                <select v-model="(d.data as any).priority" class="select" :disabled="d.status === 'committed'">
+                  <option value="低">低</option><option value="中">中</option><option value="高">高</option><option value="紧急">紧急</option>
+                </select>
+              </div>
+              <div class="col-5"><label class="field-label">标题</label><input v-model="(d.data as any).title" class="input" :disabled="d.status === 'committed'" /></div>
+              <div class="col-12"><label class="field-label">描述</label><textarea v-model="(d.data as any).description" class="textarea" rows="2" :disabled="d.status === 'committed'" /></div>
+            </div>
+          </template>
+
           <!-- 4) 单元阶段推进 / 5) 看板卡片 -->
           <template v-else>
             <div style="font-size: 13px; color: var(--text-2); background: var(--fill-2); padding: 8px 10px; border-radius: 6px">

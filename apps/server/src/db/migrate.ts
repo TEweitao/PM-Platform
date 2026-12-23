@@ -517,6 +517,81 @@ const DDL_STATEMENTS = [
     created_at TEXT NOT NULL
   )`,
 
+  // 32. 多租户开放 API Key 表（仅存储 SHA-256 哈希，不存明文）
+  `CREATE TABLE IF NOT EXISTS api_keys (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    key_prefix TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    permission_mode TEXT NOT NULL DEFAULT 'read',
+    section_scopes_json TEXT NOT NULL DEFAULT '["ALL"]',
+    rate_limit_per_min INTEGER NOT NULL DEFAULT 60,
+    expires_at TEXT DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_used_at TEXT DEFAULT '',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+
+  // 33. 开放 API 调用监控审计表
+  `CREATE TABLE IF NOT EXISTS api_access_logs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    api_key_id TEXT NOT NULL,
+    agent_label TEXT DEFAULT '',
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,
+    module TEXT DEFAULT 'overview',
+    status_code INTEGER NOT NULL DEFAULT 200,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    trace_id TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+  )`,
+
+  // 34. 项目自定义角色定义表
+  `CREATE TABLE IF NOT EXISTS project_custom_roles (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    role_code TEXT NOT NULL,
+    role_name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(project_id, role_code)
+  )`,
+
+  // 35. 单用户模块级权限微调覆写表
+  `CREATE TABLE IF NOT EXISTS project_user_overrides (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    overrides_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    UNIQUE(project_id, user_id)
+  )`,
+
+  // 36. 用户反馈 / Issue 工单表
+  `CREATE TABLE IF NOT EXISTS user_feedback (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    feedback_no TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '功能建议',
+    module_name TEXT DEFAULT '通用',
+    priority TEXT NOT NULL DEFAULT '中',
+    title TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    page_path TEXT DEFAULT '',
+    attachment_ids_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT '待受理',
+    reply_text TEXT DEFAULT '',
+    replied_by TEXT DEFAULT '',
+    replied_at TEXT DEFAULT '',
+    created_by TEXT NOT NULL,
+    created_by_name TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+
   // 关键高频查询索引
   `CREATE INDEX IF NOT EXISTS idx_sections_proj ON sections(project_id)`,
   `CREATE INDEX IF NOT EXISTS idx_units_proj_sec ON work_units(project_id, section_id)`,
@@ -533,6 +608,9 @@ const DDL_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_unit_issues_proj_status ON unit_issues(project_id, status)`,
   `CREATE INDEX IF NOT EXISTS idx_sched_tasks_proj ON scheduled_tasks(project_id, enabled)`,
   `CREATE INDEX IF NOT EXISTS idx_sched_logs_proj_time ON scheduled_task_logs(project_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_api_keys_proj ON api_keys(project_id, enabled)`,
+  `CREATE INDEX IF NOT EXISTS idx_api_logs_proj_time ON api_access_logs(project_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_feedback_proj_time ON user_feedback(project_id, created_at)`,
 ];
 
 /** 幂等补齐已有数据表新增列（兼容 SQLite 与 PostgreSQL 双驱动） */

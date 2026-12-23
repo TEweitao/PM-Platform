@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.4.0] - 2026-12-23
+
+上线开放 Agent API 生态（`/api/agent/v1/*`）、多租户 API Key 与调用监控、作业单元“一图一档”电子交付档案导出、三层精细权限治理及内置交互式用户手册与反馈工单闭环。
+
+### Added
+- **开放 Agent API 生态与多租户 API Key 治理**（`apps/server/src/modules/agent-api.ts`）：
+  - 新增 `api_keys` 与 `api_access_logs` 表，支持按项目颁发只读/读写、指定标段作用域、速率限制与有效期的多租户密钥（仅存 `SHA-256` 哈希，明文仅创建时返回一次）；
+  - 开放 `/api/agent/v1/*`（`overview`、`units` 游标分页、`units/progress`、`boq`、`ledgers`、`milestones`、`settlement/summary`、`health/audit`、`notifications/broadcast`、`export/unit-dossier/:code`），落实只读密钥写操作 403 物理熔断与调用监控看板（今日/7 日调用、成功率、平均耗时、趋势与审计流水）。
+- **作业单元“一图一档”电子交付档案**：
+  - 整合单元主档、标段、进度历史、清单工程量、图纸、影像、卡点与交付合规判定；支持登录态（`BoqView` 详情抽屉）与开放 Agent API 双通道导出（跨标段 403 拦截）。
+- **三层精细权限架构**（`project_custom_roles` + `project_user_overrides`）：
+  - 升级 `rbac.ts` 按 `(角色基础权限 ∪ grant) \ revoke` 计算有效权限，并强制保留「非全标段用户禁止 `admin`」安全红线；
+  - 项目后台支持新增/删除自定义角色、成员所属单位维护与单用户模块级权限微调弹窗。
+- **内置交互式使用手册（RBAC 权限感知）与反馈工单闭环**（`user-manual.ts`、`feedback.ts`、`HelpFeedbackModal.vue`）：
+  - 内置 10 章通用开源版操作指南与同义词加权检索，结合当前角色/标段实时展示权限透明提示；
+  - 全员可在顶栏「手册与反馈」或悬浮 AI 助手提报 Bug/功能建议/权限申请生成 `FB-` 单号，管理员在项目后台「反馈工单」分派处理并回复；
+  - AI 助手扩展至 11 只读 + 10 草稿工具（新增 `search_user_manual`、`query_user_feedback`、`user_feedback`）。
+
 ## [v0.3.0] - 2026-12-23
 
 上线文档签章中心 2.0、统一 5 大类到期提醒、内置定时任务调度中心与项目日报/卡点追踪闭环，并全面接入 AI 会话助手新工具链。

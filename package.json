@@ -1,6 +1,6 @@
 {
   "name": "pm-platform",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "通用型工程项目管理平台 (PM-Platform) — 零外部依赖开箱即用、支持多项目与标段隔离、动态工程清单字段、正交可编排总览看板与工程 AI 查数/登记助手",
   "workspaces": [

@@ -35,6 +35,8 @@ import { nowTimestamp, todayDate } from '../db/client.js';
 import { syncMilestonesInternal } from './milestones.js';
 import { computeSectionPrepayMap } from './settlement.js';
 import { buildDailyBriefPreview } from './daily-schedule.js';
+import { searchUserManual } from './user-manual.js';
+import { createFeedbackInternal } from './feedback.js';
 
 /** 幂等提交缓存（clientRequestId -> 已提交结果与过期时间戳） */
 const COMMIT_IDEMPOTENT_CACHE = new Map<
@@ -85,6 +87,10 @@ export function resolveAvailableCapabilities(
       allowedReads.push(t);
     } else if (t === 'query_scheduled_tasks' && perms.dashboard?.read) {
       allowedReads.push(t);
+    } else if (t === 'search_user_manual' && perms.dashboard?.read) {
+      allowedReads.push(t);
+    } else if (t === 'query_user_feedback' && perms.dashboard?.read) {
+      allowedReads.push(t);
     }
   }
 
@@ -111,6 +117,8 @@ export function resolveAvailableCapabilities(
     } else if (w === 'unit_issue' && perms.progress?.write) {
       allowedWrites.push(w);
     } else if (w === 'scheduled_task' && perms.dashboard?.read) {
+      allowedWrites.push(w);
+    } else if (w === 'user_feedback' && perms.dashboard?.read) {
       allowedWrites.push(w);
     }
   }
@@ -452,6 +460,51 @@ export function buildOpenAiTools(readTools: AgentReadToolKey[], writableKinds: A
             prompt: { type: 'string', description: '当 taskType=agent_prompt 时的只读指令' },
           },
           required: ['name'],
+        },
+      },
+    });
+  }
+
+  if (readTools.includes('search_user_manual')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'search_user_manual',
+        description: '检索内置通用使用手册，并返回与当前用户角色相关的权限透明提示',
+        parameters: {
+          type: 'object',
+          properties: { query: { type: 'string', description: '操作疑问或关键词' } },
+        },
+      },
+    });
+  }
+
+  if (readTools.includes('query_user_feedback')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'query_user_feedback',
+        description: '查询反馈工单的处理状态与管理员回复',
+        parameters: { type: 'object', properties: {} },
+      },
+    });
+  }
+
+  if (writableKinds.includes('user_feedback')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'draft_user_feedback',
+        description: '起草 Bug 报错、功能建议或权限申请反馈工单（确认后入库）',
+        parameters: {
+          type: 'object',
+          properties: {
+            category: { type: 'string', enum: ['Bug报错', '功能建议', '使用疑问', '手册纠错', '权限申请'] },
+            priority: { type: 'string', enum: ['低', '中', '高', '紧急'] },
+            title: { type: 'string', description: '简明反馈标题' },
+            description: { type: 'string', description: '复现步骤或建议详情' },
+          },
+          required: ['title'],
         },
       },
     });
@@ -998,6 +1051,49 @@ export async function executeToolCall(
     };
   }
 
+  if (toolName === 'search_user_manual') {
+    const res = searchUserManual(access, { q: String(args.query || '') });
+    return {
+      label: '检索使用手册',
+      summary: `命中 ${res.sections.length} 个相关章节`,
+      resultForLlm: res as unknown as Record<string, unknown>,
+    };
+  }
+
+  if (toolName === 'query_user_feedback') {
+    const rows = await ctx.db.query<Record<string, unknown>>(
+      'SELECT feedback_no, category, priority, title, status, reply_text, created_at FROM user_feedback WHERE project_id = ? ORDER BY created_at DESC LIMIT 15',
+      [projectId],
+    );
+    return {
+      label: '查询反馈工单',
+      summary: `共 ${rows.length} 条工单`,
+      resultForLlm: { total: rows.length, items: rows },
+    };
+  }
+
+  if (toolName === 'draft_user_feedback') {
+    const draft: AiDraftCard = {
+      draftId: makeDraftId(args.replaceDraftId ? String(args.replaceDraftId) : undefined),
+      clientRequestId: makeClientRequestId(),
+      kind: 'user_feedback',
+      title: `提交反馈：${String(args.title || '功能建议')}`,
+      data: {
+        category: String(args.category || '功能建议'),
+        priority: String(args.priority || '中'),
+        title: String(args.title || ''),
+        description: String(args.description || ''),
+      },
+      status: 'pending',
+    };
+    return {
+      label: '起草反馈工单',
+      summary: `已生成反馈工单草稿「${draft.data.title}」`,
+      draft,
+      resultForLlm: { draftId: draft.draftId },
+    };
+  }
+
   return {
     label: toolName,
     summary: '未知工具',
@@ -1327,6 +1423,19 @@ export async function commitAiDraft(
     createdIds.push(tid);
     summary = `已创建个人定时任务：${String(d.name || '')}`;
     jumpUrl = `/p/${projectId}/daily`;
+  } else if (input.kind === 'user_feedback') {
+    const d = input.data;
+    const title = String(d.title || '').trim();
+    if (!title) throw new Error('400:反馈标题不能为空');
+    const created = await createFeedbackInternal(ctx, projectId, user, {
+      category: String(d.category || '功能建议'),
+      priority: String(d.priority || '中'),
+      title,
+      description: String(d.description || ''),
+    });
+    createdIds.push(created.id);
+    summary = `已提交反馈工单 [${created.feedbackNo}]：${created.title}`;
+    jumpUrl = `/p/${projectId}/dashboard`;
   }
 
   await writeAuditLog(ctx.db, {

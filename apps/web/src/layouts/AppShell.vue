@@ -8,6 +8,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useAppStore } from '../stores/app';
 import type { ModuleKey } from '@pmp/shared';
 import AiChatDrawer from '../components/AiChatDrawer.vue';
+import HelpFeedbackModal from '../components/HelpFeedbackModal.vue';
 
 const store = useAppStore();
 const route = useRoute();
@@ -17,6 +18,7 @@ const collapsed = ref(localStorage.getItem('pmp_sidebar_collapsed') === '1');
 const mobileOpen = ref(false);
 const iframeApp = ref<{ name: string; url: string } | null>(null);
 const aiOpen = ref(false);
+const helpOpen = ref(false);
 const aiPendingDrafts = ref(0);
 const showAiAssistant = computed(
   () => Boolean(projectId.value) && !route.path.includes('/notice/') && store.currentProject?.settings?.agent?.chatEnabled !== false,
@@ -193,6 +195,7 @@ function handleLogout() {
           </select>
         </div>
         <div class="topbar-right">
+          <button v-if="projectId" class="btn btn-sm" @click="helpOpen = true">❓ 手册与反馈</button>
           <button v-if="showAiAssistant" class="btn btn-sm btn-primary" @click="aiOpen = true">
             ✨ AI 助手
             <span v-if="aiPendingDrafts > 0" class="ai-badge">{{ aiPendingDrafts }}</span>
@@ -234,6 +237,12 @@ function handleLogout() {
       :open="aiOpen"
       @close="aiOpen = false"
       @pending-count="aiPendingDrafts = $event"
+    />
+    <HelpFeedbackModal
+      v-if="helpOpen && projectId"
+      :project-id="projectId"
+      :current-path="route.fullPath"
+      @close="helpOpen = false"
     />
   </div>
 </template>

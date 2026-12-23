@@ -2,22 +2,22 @@
 
 > 零外部依赖开箱即用 · 原生多项目与标段隔离 · 动态工程清单字段配置 · 正交可编排智能总览看板 · 全平台 AI 查数与两段式登记助手 · Docker 一键独立部署
 
-[![Version: v0.3.0](https://img.shields.io/badge/Version-v0.3.0-orange.svg)](CHANGELOG.md)
+[![Version: v0.4.0](https://img.shields.io/badge/Version-v0.4.0-orange.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22%20(推荐%2024%2B)-339933.svg)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x%20Monorepo-3178C6.svg)](tsconfig.base.json)
 
 PM-Platform 是一套前后端同源一体、完全解耦的通用型工程项目管理平台。无论是市政、房建、机电、信息化改造还是多标段代建工程，均可在空白状态下直接新建项目并自定义作业单元称呼、属性字段与工程量清单（BOQ）结构，结合可编排驾驶舱与 Agent 辅助能力实现工程全生命周期数字化管控。
 
-## 当前版本说明（v0.3.0）
+## 当前版本说明（v0.4.0）
 
-**v0.3.0** 新增文档签章中心 2.0、统一 5 大类到期提醒、内置定时任务调度中心与项目日报/卡点闭环（详见 [版本路线图](wiki/topics/roadmap.md)）：
+**v0.4.0** 新增开放 Agent API 生态、多租户 API Key 与监控、三层精细权限治理及内置手册/反馈工单闭环（详见 [版本路线图](wiki/topics/roadmap.md)）：
 
-| 维度 | v0.3.0 已交付能力 | 后续演进方向 |
+| 维度 | v0.4.0 已交付能力 | 后续演进方向 |
 |---|---|---|
-| **基础底座与安全** | SQLite 零配置直跑 / PostgreSQL 16 + Docker Compose 部署、Setup Wizard、RBAC + 标段隔离、AI 安全护栏 2.0 与 SSRF 防护、零硬编码自动化门禁 | 开放 Agent API / 多租户 API Key 与三层精细权限（`v0.4.0`） |
-| **工程业务与签章** | 动态作业单元/BOQ 字段、批量筛选与双表导出、台账附件/变更测算、现场照片水印、月结核验、**文档签章 2.0（可视化盖章工坊 / 骑缝章 PDF / PIN 口令 / 防伪核验 / 作废）** | 通用施工规划引擎与外部表格同步（`v0.5.0`） |
-| **协同与自动化** | 正交可编排驾驶舱 + 移动端 PWA、**统一到期提醒（5 类）、内置定时任务调度中心、项目日报与单元卡点追踪**、全平台 AI 查数/起草助手（9 只读 + 9 草稿工具） | 内置用户手册检索与问题反馈工单闭环（`v0.4.0`） |
+| **底座、权限与生态** | SQLite/PG 双驱动 + Docker Compose、**三层精细权限（自定义角色 + 单用户 grant/revoke）**、**开放 `/api/agent/v1/*` + 多租户 API Key + 调用监控**、零硬编码门禁 | 外部云表格/Webhook 定时同步连接器（`v0.5.0`） |
+| **工程业务与签章** | 动态单元/BOQ、批量筛选与**一图一档交付档案**、台账附件/变更测算、现场照片水印、月结核验、文档签章 2.0（骑缝章 PDF / PIN / 防伪核验 / 作废） | 通用施工规划引擎与序时进度警戒线（`v0.5.0`） |
+| **协同与智能化** | 正交可编排驾驶舱 + 移动端 PWA、统一提醒、定时任务调度、项目日报与卡点、**内置手册（RBAC 感知）与反馈工单**、全平台 AI 助手（11 只读 + 10 草稿工具） | 外部 GIS/BIM 插槽上下文增强（`v0.5.0`） |
 
 ---
 

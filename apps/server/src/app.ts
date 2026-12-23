@@ -31,6 +31,9 @@ import { registerAiAssistantRoutes } from './modules/ai-assistant.js';
 import { registerDocumentRoutes } from './modules/documents.js';
 import { registerDailyScheduleRoutes } from './modules/daily-schedule.js';
 import { registerSchedulerRoutes, startTaskScheduler } from './modules/scheduler.js';
+import { registerAgentApiRoutes } from './modules/agent-api.js';
+import { registerUserManualRoutes } from './modules/user-manual.js';
+import { registerFeedbackRoutes } from './modules/feedback.js';
 
 export interface BuildAppOptions extends CreateDbOptions {
   dataDir?: string;
@@ -76,6 +79,9 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{ app: Fasti
   registerDocumentRoutes(app, ctx);
   registerDailyScheduleRoutes(app, ctx);
   registerSchedulerRoutes(app, ctx);
+  registerAgentApiRoutes(app, ctx);
+  registerUserManualRoutes(app, ctx);
+  registerFeedbackRoutes(app, ctx);
 
   // 非测试环境启动内置定时任务心跳调度器，停机时自动清理定时器
   if (!opts.disableScheduler && !process.env.VITEST) {

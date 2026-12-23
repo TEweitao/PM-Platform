@@ -14,9 +14,14 @@ import {
   WATERMARK_STYLE_PRESETS,
   createDefaultPhotoWatermarkConfig,
   createDefaultProjectAgentConfig,
+  type ApiKeyRecord,
+  type ApiStatsSummary,
   type ModuleKey,
+  type ProjectCustomRole,
   type ProjectRoleCode,
   type ProjectSettings,
+  type UserFeedbackRecord,
+  type UserPermissionOverrides,
 } from '@pmp/shared';
 import { apiRequest } from '../api/client';
 import { useAppStore } from '../stores/app';
@@ -27,7 +32,7 @@ const route = useRoute();
 const store = useAppStore();
 const projectId = computed(() => String(route.params.projectId));
 
-const activeTab = ref<'settings' | 'agent' | 'watermark' | 'members' | 'rbac' | 'clauses' | 'health'>('settings');
+const activeTab = ref<'settings' | 'agent' | 'watermark' | 'members' | 'rbac' | 'api' | 'feedback' | 'clauses' | 'health'>('settings');
 const settingsDraft = ref<ProjectSettings | null>(null);
 const wmPreviewUrl = ref('');
 const wmFieldLabels: Array<{ key: keyof NonNullable<ProjectSettings['watermark']>['fields']; label: string }> = [
@@ -41,16 +46,28 @@ const wmFieldLabels: Array<{ key: keyof NonNullable<ProjectSettings['watermark']
   { key: 'gps', label: '定位坐标' },
   { key: 'remark', label: '现场备注' },
 ];
-const members = ref<Array<{ id: string; userId: string; username: string; displayName: string; roleCode: ProjectRoleCode; sectionScopes: string[] }>>([]);
+const members = ref<Array<{ id: string; userId: string; username: string; displayName: string; unitName?: string; roleCode: ProjectRoleCode; sectionScopes: string[] }>>([]);
 const allUsers = ref<Array<{ id: string; username: string; displayName: string }>>([]);
 const sections = ref<Array<{ id: string; code: string; name: string }>>([]);
-const rbacMatrix = ref<Record<ProjectRoleCode, Record<ModuleKey, { read: boolean; write: boolean }>> | null>(null);
+const roles = ref<ProjectCustomRole[]>([]);
+const rbacMatrix = ref<Record<string, Record<ModuleKey, { read: boolean; write: boolean }>> | null>(null);
 const clauses = ref<Array<{ id: string; clause_no: string; title: string; content: string; penalty_standard: string }>>([]);
 const healthReport = ref<{ score: number; summary: Record<string, number>; issues: Array<{ severity: string; category: string; target: string; message: string }> } | null>(null);
+const apiKeys = ref<ApiKeyRecord[]>([]);
+const apiStats = ref<ApiStatsSummary | null>(null);
+const feedbackList = ref<UserFeedbackRecord[]>([]);
+const newlyCreatedKey = ref('');
 
-const newMember = reactive<{ userId: string; roleCode: ProjectRoleCode; scopeMode: 'ALL' | 'CUSTOM'; sectionIds: string[] }>({
+const newRole = reactive({ roleCode: '', roleName: '', description: '' });
+const newApiKey = reactive({ name: '', permissionMode: 'read' as 'read' | 'write', rateLimitPerMin: 60, expiresAt: '', scopeMode: 'ALL' as 'ALL' | 'CUSTOM', sectionIds: [] as string[] });
+
+const overrideModalUser = ref<{ userId: string; displayName: string } | null>(null);
+const overrideDraft = ref<UserPermissionOverrides>({});
+
+const newMember = reactive<{ userId: string; roleCode: ProjectRoleCode; unitName: string; scopeMode: 'ALL' | 'CUSTOM'; sectionIds: string[] }>({
   userId: '',
   roleCode: 'contractor_pm',
+  unitName: '',
   scopeMode: 'ALL',
   sectionIds: [],
 });
@@ -66,20 +83,28 @@ async function loadAll() {
       settingsDraft.value.watermark = createDefaultPhotoWatermarkConfig();
     }
   }
-  const [mRes, uRes, sRes, pRes, cRes, hRes] = await Promise.all([
+  const [mRes, uRes, sRes, rRes, pRes, cRes, hRes, kRes, stRes, fbRes] = await Promise.all([
     apiRequest<typeof members.value>(`/api/v1/projects/${projectId.value}/members`),
     apiRequest<typeof allUsers.value>('/api/v1/system/users'),
     apiRequest<typeof sections.value>(`/api/v1/projects/${projectId.value}/sections`),
+    apiRequest<ProjectCustomRole[]>(`/api/v1/projects/${projectId.value}/roles`),
     apiRequest<NonNullable<typeof rbacMatrix.value>>(`/api/v1/projects/${projectId.value}/permissions`),
     apiRequest<typeof clauses.value>(`/api/v1/projects/${projectId.value}/clauses`),
     apiRequest<NonNullable<typeof healthReport.value>>(`/api/v1/projects/${projectId.value}/health/audit`),
+    apiRequest<ApiKeyRecord[]>(`/api/v1/projects/${projectId.value}/api-keys`),
+    apiRequest<ApiStatsSummary>(`/api/v1/projects/${projectId.value}/api-stats`),
+    apiRequest<UserFeedbackRecord[]>(`/api/v1/projects/${projectId.value}/feedback`),
   ]);
   members.value = mRes;
   allUsers.value = uRes;
   sections.value = sRes;
+  roles.value = rRes;
   rbacMatrix.value = pRes;
   clauses.value = cRes;
   healthReport.value = hRes;
+  apiKeys.value = kRes;
+  apiStats.value = stRes;
+  feedbackList.value = fbRes;
 }
 
 onMounted(loadAll);
@@ -145,10 +170,107 @@ async function addMember() {
   if (!scopes.length) return store.toast('请至少选择一个授权标段', 'warn');
   await apiRequest(`/api/v1/projects/${projectId.value}/members`, {
     method: 'POST',
-    body: { userId: newMember.userId, roleCode: newMember.roleCode, sectionScopes: scopes },
+    body: { userId: newMember.userId, roleCode: newMember.roleCode, sectionScopes: scopes, unitName: newMember.unitName || undefined },
   });
+  newMember.unitName = '';
   await loadAll();
   store.toast('成员授权已保存', 'ok');
+}
+
+function roleLabelOf(code: string): string {
+  return roles.value.find((r) => r.roleCode === code)?.roleName || PROJECT_ROLE_LABELS[code] || code;
+}
+
+async function createCustomRole() {
+  try {
+    await apiRequest(`/api/v1/projects/${projectId.value}/roles`, { method: 'POST', body: newRole });
+    Object.assign(newRole, { roleCode: '', roleName: '', description: '' });
+    await loadAll();
+    store.toast('自定义角色已创建', 'ok');
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  }
+}
+
+async function deleteCustomRole(roleCode: string) {
+  try {
+    await apiRequest(`/api/v1/projects/${projectId.value}/roles/${roleCode}`, { method: 'DELETE' });
+    await loadAll();
+    store.toast('自定义角色已删除', 'ok');
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  }
+}
+
+async function openUserOverrides(m: { userId: string; displayName: string }) {
+  overrideModalUser.value = m;
+  const ov = await apiRequest<UserPermissionOverrides>(`/api/v1/projects/${projectId.value}/members/${m.userId}/overrides`);
+  const draft: UserPermissionOverrides = {};
+  for (const mod of ALL_MODULE_KEYS) draft[mod] = { ...(ov[mod] || {}) };
+  overrideDraft.value = draft;
+}
+
+async function saveUserOverrides() {
+  if (!overrideModalUser.value) return;
+  const clean: UserPermissionOverrides = {};
+  for (const mod of ALL_MODULE_KEYS) {
+    const r = overrideDraft.value[mod];
+    if (r?.read || r?.write) clean[mod] = { ...(r.read ? { read: r.read } : {}), ...(r.write ? { write: r.write } : {}) };
+  }
+  await apiRequest(`/api/v1/projects/${projectId.value}/members/${overrideModalUser.value.userId}/overrides`, {
+    method: 'PUT',
+    body: clean,
+  });
+  overrideModalUser.value = null;
+  store.toast('单用户权限微调已保存生效', 'ok');
+}
+
+async function issueApiKey() {
+  if (!newApiKey.name.trim()) return store.toast('请输入密钥名称', 'warn');
+  const sectionScopes = newApiKey.scopeMode === 'ALL' ? ['ALL'] : newApiKey.sectionIds;
+  if (!sectionScopes.length) return store.toast('请选择至少一个授权标段', 'warn');
+  try {
+    const res = await apiRequest<ApiKeyRecord & { plainKey: string }>(`/api/v1/projects/${projectId.value}/api-keys`, {
+      method: 'POST',
+      body: {
+        name: newApiKey.name,
+        permissionMode: newApiKey.permissionMode,
+        rateLimitPerMin: newApiKey.rateLimitPerMin,
+        expiresAt: newApiKey.expiresAt,
+        sectionScopes,
+      },
+    });
+    newlyCreatedKey.value = res.plainKey;
+    newApiKey.name = '';
+    await loadAll();
+    store.toast('API Key 已颁发，请立即复制保存明文密钥', 'ok');
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  }
+}
+
+async function toggleApiKey(k: ApiKeyRecord) {
+  await apiRequest(`/api/v1/projects/${projectId.value}/api-keys/${k.id}`, {
+    method: 'PATCH',
+    body: { enabled: !k.enabled },
+  });
+  await loadAll();
+}
+
+async function deleteApiKey(id: string) {
+  await apiRequest(`/api/v1/projects/${projectId.value}/api-keys/${id}`, { method: 'DELETE' });
+  await loadAll();
+}
+
+async function replyFeedback(fb: UserFeedbackRecord, status: string) {
+  const replyText = prompt(`回复工单 [${fb.feedbackNo}]`, fb.replyText || '已处理完成');
+  if (replyText === null) return;
+  await apiRequest(`/api/v1/projects/${projectId.value}/feedback/${fb.id}`, {
+    method: 'PATCH',
+    body: { status, replyText },
+  });
+  await loadAll();
+  store.toast('反馈工单已更新并回复', 'ok');
 }
 
 async function saveRbac() {
@@ -174,6 +296,8 @@ async function addClause() {
       <button class="tab-btn" :class="{ active: activeTab === 'watermark' }" @click="activeTab = 'watermark'">📷 照片水印配置</button>
       <button class="tab-btn" :class="{ active: activeTab === 'members' }" @click="activeTab = 'members'">成员与标段授权</button>
       <button class="tab-btn" :class="{ active: activeTab === 'rbac' }" @click="activeTab = 'rbac'">角色权限矩阵</button>
+      <button class="tab-btn" :class="{ active: activeTab === 'api' }" @click="activeTab = 'api'">🔑 开放 API 与监控</button>
+      <button class="tab-btn" :class="{ active: activeTab === 'feedback' }" @click="activeTab = 'feedback'">💬 反馈工单 ({{ feedbackList.length }})</button>
       <button class="tab-btn" :class="{ active: activeTab === 'clauses' }" @click="activeTab = 'clauses'">合同条款库</button>
       <button class="tab-btn" :class="{ active: activeTab === 'health' }" @click="activeTab = 'health'">数据健康体检</button>
     </div>
@@ -405,8 +529,12 @@ async function addClause() {
         <div>
           <label class="field-label">项目角色</label>
           <select v-model="newMember.roleCode" class="select">
-            <option v-for="(label, code) in PROJECT_ROLE_LABELS" :key="code" :value="code">{{ label }}</option>
+            <option v-for="r in roles" :key="r.roleCode" :value="r.roleCode">{{ r.roleName }}{{ r.isBuiltin ? '' : ' (自定义)' }}</option>
           </select>
+        </div>
+        <div>
+          <label class="field-label">所属单位（可选）</label>
+          <input v-model="newMember.unitName" class="input" placeholder="如：施工单位A" style="max-width: 150px" />
         </div>
         <div>
           <label class="field-label">标段范围</label>
@@ -425,13 +553,15 @@ async function addClause() {
 
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>姓名</th><th>账号</th><th>角色</th><th>数据范围</th></tr></thead>
+          <thead><tr><th>姓名</th><th>账号</th><th>所属单位</th><th>角色</th><th>数据范围</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="m in members" :key="m.id">
               <td>{{ m.displayName }}</td>
               <td>{{ m.username }}</td>
-              <td>{{ PROJECT_ROLE_LABELS[m.roleCode] || m.roleCode }}</td>
+              <td>{{ m.unitName || '—' }}</td>
+              <td>{{ roleLabelOf(m.roleCode) }}</td>
               <td>{{ m.sectionScopes.join(', ') }}</td>
+              <td><button class="btn btn-sm" @click="openUserOverrides(m)">🎛️ 权限微调</button></td>
             </tr>
           </tbody>
         </table>
@@ -440,23 +570,134 @@ async function addClause() {
 
     <!-- 3. RBAC 矩阵 -->
     <div v-else-if="activeTab === 'rbac' && rbacMatrix" style="display: grid; gap: 12px">
+      <div class="card" style="background: var(--fill-2); display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end">
+        <input v-model="newRole.roleCode" class="input" style="max-width: 170px" placeholder="角色编码 如 qa_auditor" />
+        <input v-model="newRole.roleName" class="input" style="max-width: 150px" placeholder="角色中文名" />
+        <input v-model="newRole.description" class="input" style="flex: 1; min-width: 180px" placeholder="职责说明(可选)" />
+        <button class="btn btn-primary btn-sm" @click="createCustomRole">+ 新增自定义角色</button>
+      </div>
       <div class="table-wrap">
         <table class="data-table">
           <thead>
-            <tr><th>角色</th><th v-for="mod in ALL_MODULE_KEYS" :key="mod">{{ mod }}</th></tr>
+            <tr><th>角色</th><th v-for="mod in ALL_MODULE_KEYS" :key="mod">{{ mod }}</th><th>操作</th></tr>
           </thead>
           <tbody>
             <tr v-for="(perms, roleCode) in rbacMatrix" :key="roleCode">
-              <td><strong>{{ PROJECT_ROLE_LABELS[roleCode as ProjectRoleCode] }}</strong></td>
+              <td><strong>{{ roleLabelOf(String(roleCode)) }}</strong><div style="font-size: 11px; color: var(--muted)">{{ roleCode }}</div></td>
               <td v-for="mod in ALL_MODULE_KEYS" :key="mod">
                 <label style="font-size: 12px"><input v-model="perms[mod].read" type="checkbox" /> 读</label>
                 <label style="font-size: 12px; margin-left: 4px"><input v-model="perms[mod].write" type="checkbox" /> 写</label>
+              </td>
+              <td>
+                <button
+                  v-if="roles.some((r) => r.roleCode === roleCode && !r.isBuiltin)"
+                  class="btn btn-sm btn-danger"
+                  @click="deleteCustomRole(String(roleCode))"
+                >删除</button>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
       <div style="display: flex; justify-content: flex-end"><button class="btn btn-primary" @click="saveRbac">保存权限矩阵</button></div>
+    </div>
+
+    <!-- 3.5 开放 API Key 与调用监控 -->
+    <div v-else-if="activeTab === 'api'" style="display: grid; gap: 14px">
+      <div v-if="apiStats" class="grid-12" style="gap: 10px">
+        <div class="card col-3" style="background: var(--fill-2)"><div style="font-size:12px;color:var(--muted)">今日调用</div><div class="kpi-value" style="font-size:22px;font-weight:700">{{ apiStats.todayCalls }}</div></div>
+        <div class="card col-3" style="background: var(--fill-2)"><div style="font-size:12px;color:var(--muted)">近 7 日调用</div><div class="kpi-value" style="font-size:22px;font-weight:700">{{ apiStats.total7dCalls }}</div></div>
+        <div class="card col-3" style="background: var(--fill-2)"><div style="font-size:12px;color:var(--muted)">成功率 / 耗时</div><div class="kpi-value" style="font-size:20px;font-weight:700">{{ apiStats.successRate }}% / {{ apiStats.avgDurationMs }}ms</div></div>
+        <div class="card col-3" style="background: var(--fill-2)"><div style="font-size:12px;color:var(--muted)">启用中密钥</div><div class="kpi-value" style="font-size:22px;font-weight:700;color:var(--brand)">{{ apiStats.activeKeys }}</div></div>
+      </div>
+
+      <div v-if="newlyCreatedKey" class="card" style="background: #ecfdf5; border-color: #6ee7b7; display: grid; gap: 6px">
+        <strong style="color: #065f46">✅ 新 API Key 明文仅展示一次，请立即复制保存：</strong>
+        <code style="word-break: break-all; font-size: 13px">{{ newlyCreatedKey }}</code>
+        <div><button class="btn btn-sm" @click="newlyCreatedKey = ''">我已保存，关闭提示</button></div>
+      </div>
+
+      <div class="card" style="background: var(--fill-2); display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end">
+        <div><label class="field-label">密钥名称 *</label><input v-model="newApiKey.name" class="input" placeholder="如：外部报表系统" /></div>
+        <div>
+          <label class="field-label">权限模式</label>
+          <select v-model="newApiKey.permissionMode" class="select">
+            <option value="read">只读 (read)</option>
+            <option value="write">读写 (write)</option>
+          </select>
+        </div>
+        <div><label class="field-label">限流(次/分)</label><input v-model.number="newApiKey.rateLimitPerMin" type="number" class="input" style="max-width: 90px" /></div>
+        <div><label class="field-label">过期日(可选)</label><input v-model="newApiKey.expiresAt" type="date" class="input" /></div>
+        <div>
+          <label class="field-label">标段范围</label>
+          <select v-model="newApiKey.scopeMode" class="select">
+            <option value="ALL">全标段</option>
+            <option value="CUSTOM">指定标段</option>
+          </select>
+        </div>
+        <div v-if="newApiKey.scopeMode === 'CUSTOM'" style="display: flex; gap: 6px">
+          <label v-for="s in sections" :key="s.id" style="font-size: 12px"><input v-model="newApiKey.sectionIds" type="checkbox" :value="s.id" /> {{ s.code }}</label>
+        </div>
+        <button class="btn btn-primary btn-sm" @click="issueApiKey">+ 颁发密钥</button>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>名称</th><th>脱敏前缀</th><th>模式</th><th>范围</th><th>限流</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr v-for="k in apiKeys" :key="k.id">
+              <td><strong>{{ k.name }}</strong></td>
+              <td><code>{{ k.keyPrefix }}</code></td>
+              <td><span class="tag" :class="k.permissionMode === 'write' ? 'tag-warn' : 'tag-info'">{{ k.permissionMode }}</span></td>
+              <td>{{ k.sectionScopes.join(',') }}</td>
+              <td class="num">{{ k.rateLimitPerMin }}/分</td>
+              <td><span class="tag" :class="k.enabled ? 'tag-ok' : ''">{{ k.enabled ? '启用' : '停用' }}</span></td>
+              <td style="display: flex; gap: 6px">
+                <button class="btn btn-sm" @click="toggleApiKey(k)">{{ k.enabled ? '停用' : '启用' }}</button>
+                <button class="btn btn-sm btn-danger" @click="deleteApiKey(k.id)">删</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div v-if="apiStats?.logs.length" class="table-wrap" style="max-height: 240px">
+        <table class="data-table">
+          <thead><tr><th>时间</th><th>密钥</th><th>方法</th><th>路径</th><th>状态</th><th>耗时</th></tr></thead>
+          <tbody>
+            <tr v-for="lg in apiStats.logs.slice(0, 50)" :key="lg.id">
+              <td class="num">{{ lg.createdAt }}</td>
+              <td>{{ lg.agentLabel }}</td>
+              <td><code>{{ lg.method }}</code></td>
+              <td><code>{{ lg.path }}</code></td>
+              <td><span class="tag" :class="lg.statusCode < 400 ? 'tag-ok' : 'tag-err'">{{ lg.statusCode }}</span></td>
+              <td class="num">{{ lg.durationMs }}ms</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 3.8 反馈工单管理 -->
+    <div v-else-if="activeTab === 'feedback'" class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>单号</th><th>类型/优先级</th><th>标题/描述</th><th>提交人</th><th>状态</th><th>回复</th><th>操作</th></tr></thead>
+        <tbody>
+          <tr v-if="feedbackList.length === 0"><td colspan="7" style="text-align: center; color: var(--muted); padding: 18px">暂无反馈工单</td></tr>
+          <tr v-for="fb in feedbackList" :key="fb.id">
+            <td><code>{{ fb.feedbackNo }}</code></td>
+            <td>{{ fb.category }} / {{ fb.priority }}</td>
+            <td><strong>{{ fb.title }}</strong><div style="font-size:11px;color:var(--muted)">{{ fb.description }}</div></td>
+            <td>{{ fb.createdByName }}</td>
+            <td><span class="tag" :class="fb.status === '已解决' || fb.status === '已采纳' ? 'tag-ok' : 'tag-info'">{{ fb.status }}</span></td>
+            <td style="font-size:12px">{{ fb.replyText || '—' }}</td>
+            <td style="display: flex; gap: 4px">
+              <button class="btn btn-sm btn-primary" @click="replyFeedback(fb, '已解决')">解决回复</button>
+              <button class="btn btn-sm" @click="replyFeedback(fb, '处理中')">跟进</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
     </div>
 
     <!-- 4. 条款库 -->
@@ -502,6 +743,42 @@ async function addClause() {
             </tr>
           </tbody>
         </table>
+      </div>
+    </div>
+
+    <!-- 单用户权限微调弹窗 -->
+    <div v-if="overrideModalUser" class="overlay-mask center" @click.self="overrideModalUser = null">
+      <div class="modal-box" style="width: min(600px, 95vw)">
+        <div class="modal-head"><strong>🎛️ 权限微调：{{ overrideModalUser.displayName }}</strong><button class="btn btn-sm" @click="overrideModalUser = null">关闭</button></div>
+        <div class="modal-body table-wrap">
+          <div style="font-size: 12px; color: var(--muted); margin-bottom: 8px">优先级：(角色权限 ∪ grant 开通) \ revoke 禁止；受限标段账号仍强制禁用后台管理。</div>
+          <table class="data-table">
+            <thead><tr><th>模块</th><th>读权限</th><th>写权限</th></tr></thead>
+            <tbody>
+              <tr v-for="mod in ALL_MODULE_KEYS" :key="mod">
+                <td><strong>{{ mod }}</strong></td>
+                <td>
+                  <select v-model="overrideDraft[mod]!.read" class="select">
+                    <option :value="undefined">继承角色</option>
+                    <option value="grant">强制开通 (grant)</option>
+                    <option value="revoke">强制禁止 (revoke)</option>
+                  </select>
+                </td>
+                <td>
+                  <select v-model="overrideDraft[mod]!.write" class="select">
+                    <option :value="undefined">继承角色</option>
+                    <option value="grant">强制开通 (grant)</option>
+                    <option value="revoke">强制禁止 (revoke)</option>
+                  </select>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" @click="overrideModalUser = null">取消</button>
+          <button class="btn btn-primary" @click="saveUserOverrides">保存覆写</button>
+        </div>
       </div>
     </div>
   </div>

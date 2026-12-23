@@ -277,6 +277,8 @@ export const AGENT_READ_TOOLS: Array<{ key: AgentReadToolKey; label: string; des
   { key: 'list_doc_templates', label: '文档模板库检索', desc: '检索本项目已发布的 Word/Excel/HTML 文档模板与标签' },
   { key: 'query_daily_brief', label: '项目日报与卡点查询', desc: '汇总指定日期五段式日报、未报标段与未闭环问题卡点' },
   { key: 'query_scheduled_tasks', label: '定时任务查询', desc: '查看当前用户可见的周期提醒与日报推送任务' },
+  { key: 'search_user_manual', label: '内置使用手册检索', desc: '检索通用平台操作指南并提示当前角色权限边界' },
+  { key: 'query_user_feedback', label: '反馈工单进度查询', desc: '查询本人或全项目反馈工单处理状态与回复' },
 ];
 
 /** 可起草登记类型元数据 */
@@ -290,6 +292,7 @@ export const AGENT_WRITABLE_KINDS: Array<{ key: AiDraftKind; label: string; desc
   { key: 'daily_report', label: '标段每日速报登记', desc: '起草当日进展、后续计划、卡点与天气备注' },
   { key: 'unit_issue', label: '作业单元卡点登记', desc: '支持单元消歧并登记现场阻工或待协调卡点' },
   { key: 'scheduled_task', label: '定时任务创建', desc: '起草周期提醒、日报汇总或无头只读 AI 巡检任务' },
+  { key: 'user_feedback', label: '问题反馈 / 建议提报', desc: '提报 Bug、功能建议或权限申请进入工单闭环' },
 ];
 
 /** 创建项目默认 Agent 业务配置 */
@@ -308,6 +311,8 @@ export function createDefaultProjectAgentConfig(): ProjectAgentConfig {
       'list_doc_templates',
       'query_daily_brief',
       'query_scheduled_tasks',
+      'search_user_manual',
+      'query_user_feedback',
     ],
     writableKinds: [
       'meeting_bundle',
@@ -319,6 +324,7 @@ export function createDefaultProjectAgentConfig(): ProjectAgentConfig {
       'daily_report',
       'unit_issue',
       'scheduled_task',
+      'user_feedback',
     ],
     projectPromptHint: '',
     quickPrompts: [
@@ -330,11 +336,20 @@ export function createDefaultProjectAgentConfig(): ProjectAgentConfig {
   };
 }
 
+/** 内置 5 大角色编码清单 */
+export const BUILTIN_ROLE_CODES = [
+  'owner_admin',
+  'owner_staff',
+  'supervisor',
+  'contractor_pm',
+  'contractor_doc',
+] as const;
+
 /**
  * 创建项目默认角色权限矩阵
  */
 export function createDefaultRolePermissions(): Record<
-  ProjectRoleCode,
+  string,
   Record<ModuleKey, { read: boolean; write: boolean }>
 > {
   return {
@@ -392,7 +407,7 @@ export function createDefaultRolePermissions(): Record<
 }
 
 /** 角色中文名称字典 */
-export const PROJECT_ROLE_LABELS: Record<ProjectRoleCode, string> = {
+export const PROJECT_ROLE_LABELS: Record<string, string> = {
   owner_admin: '发包人管理员',
   owner_staff: '发包人管理人员',
   supervisor: '监理工程师',

@@ -236,13 +236,16 @@ export interface ChangeAssessResult {
   warnings: string[];
 }
 
-/** 项目角色编码 */
-export type ProjectRoleCode =
+/** 内置项目角色编码 */
+export type BuiltinProjectRoleCode =
   | 'owner_admin'
   | 'owner_staff'
   | 'supervisor'
   | 'contractor_pm'
   | 'contractor_doc';
+
+/** 项目角色编码（支持内置 5 角色与项目自定义角色） */
+export type ProjectRoleCode = BuiltinProjectRoleCode | (string & {});
 
 /** 台账资源类型（11 类） */
 export type LedgerResourceType =
@@ -409,7 +412,9 @@ export type AgentReadToolKey =
   | 'query_health'
   | 'list_doc_templates'
   | 'query_daily_brief'
-  | 'query_scheduled_tasks';
+  | 'query_scheduled_tasks'
+  | 'search_user_manual'
+  | 'query_user_feedback';
 
 /** 可起草登记类型标识 */
 export type AiDraftKind =
@@ -421,7 +426,8 @@ export type AiDraftKind =
   | 'document_draft'
   | 'daily_report'
   | 'unit_issue'
-  | 'scheduled_task';
+  | 'scheduled_task'
+  | 'user_feedback';
 
 /** 场景覆盖模型配置（多模态识图 / 看板编排） */
 export interface AiScenarioModelOverride {
@@ -802,4 +808,125 @@ export interface ScheduledTaskLogRecord {
   errorMsg: string;
   durationMs: number;
   createdAt: string;
+}
+
+/* ======================== 三层精细权限、开放 API、手册与反馈工单 ======================== */
+
+/** 项目角色定义（含内置与自定义角色） */
+export interface ProjectCustomRole {
+  id: string;
+  projectId: string;
+  roleCode: string;
+  roleName: string;
+  description: string;
+  isBuiltin?: boolean;
+  createdAt?: string;
+}
+
+/** 单用户模块级覆写规则（grant 强制开通 / revoke 强制禁止） */
+export interface UserModuleOverride {
+  read?: 'grant' | 'revoke';
+  write?: 'grant' | 'revoke';
+}
+
+export type UserPermissionOverrides = Partial<Record<ModuleKey, UserModuleOverride>>;
+
+/** 项目多租户 API Key 记录（不含明文密钥） */
+export interface ApiKeyRecord {
+  id: string;
+  projectId: string;
+  name: string;
+  keyPrefix: string;
+  permissionMode: 'read' | 'write';
+  sectionScopes: string[];
+  rateLimitPerMin: number;
+  expiresAt: string;
+  enabled: boolean;
+  lastUsedAt: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+/** 开放 API 调用监控汇总与流水 */
+export interface ApiStatsSummary {
+  todayCalls: number;
+  total7dCalls: number;
+  successRate: number;
+  avgDurationMs: number;
+  activeKeys: number;
+  dailyTrend: Array<{ date: string; count: number }>;
+  moduleShare: Array<{ module: string; count: number }>;
+  logs: Array<{
+    id: string;
+    apiKeyId: string;
+    agentLabel: string;
+    method: string;
+    path: string;
+    module: string;
+    statusCode: number;
+    durationMs: number;
+    traceId: string;
+    createdAt: string;
+  }>;
+}
+
+/** 作业单元“一图一档”电子交付档案 */
+export interface UnitElectronicDossier {
+  generatedAt: string;
+  project: { id: string; code: string; name: string };
+  unit: Record<string, unknown>;
+  section: Record<string, unknown> | null;
+  progressHistory: Array<Record<string, unknown>>;
+  boqQuantities: Array<Record<string, unknown>>;
+  drawings: Array<Record<string, unknown>>;
+  media: Array<Record<string, unknown>>;
+  issues: Array<Record<string, unknown>>;
+  compliance: {
+    hasDrawing: boolean;
+    hasMedia: boolean;
+    noOpenCriticalIssue: boolean;
+    isSettled: boolean;
+    readyForHandover: boolean;
+  };
+}
+
+export type UserFeedbackCategory = 'Bug报错' | '功能建议' | '使用疑问' | '手册纠错' | '权限申请';
+export type UserFeedbackPriority = '低' | '中' | '高' | '紧急';
+export type UserFeedbackStatus = '待受理' | '处理中' | '已解决' | '已采纳' | '暂不采纳';
+
+/** 用户反馈 / Issue 工单记录 */
+export interface UserFeedbackRecord {
+  id: string;
+  projectId: string;
+  feedbackNo: string;
+  category: UserFeedbackCategory;
+  moduleName: string;
+  priority: UserFeedbackPriority;
+  title: string;
+  description: string;
+  pagePath: string;
+  attachmentIds: string[];
+  status: UserFeedbackStatus;
+  replyText: string;
+  repliedBy: string;
+  repliedAt: string;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 内置使用手册检索响应（含 RBAC 权限透明提示） */
+export interface ManualSearchResponse {
+  mode: 'toc' | 'chapter' | 'search';
+  accessHint: string;
+  chapters: Array<{ id: string; title: string; keywords: string[]; relatedModules: ModuleKey[] }>;
+  sections: Array<{
+    chapterId: string;
+    chapterTitle: string;
+    heading: string;
+    content: string;
+    hasAccess: boolean;
+    accessHint: string;
+  }>;
 }

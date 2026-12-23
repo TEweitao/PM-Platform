@@ -238,6 +238,26 @@ function openViewer(idx: number) {
   viewerIdx.value = idx;
 }
 
+async function exportUnitDossier() {
+  if (!detailUnit.value) return;
+  try {
+    const dossier = await apiRequest<{ unit: { code: string }; compliance: { readyForHandover: boolean } }>(
+      `/api/v1/projects/${projectId.value}/work-units/${detailUnit.value.id}/dossier`,
+    );
+    const blob = new Blob([JSON.stringify(dossier, null, 2)], { type: 'application/json;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `dossier_${dossier.unit.code || detailUnit.value.id}.json`;
+    a.click();
+    store.toast(
+      dossier.compliance.readyForHandover ? '已导出完整交付档案（合规校验通过）' : '已导出交付档案（存在待补全图纸/影像/卡点项）',
+      dossier.compliance.readyForHandover ? 'ok' : 'warn',
+    );
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  }
+}
+
 async function exportZip() {
   if (!selectedIds.value.length) return store.toast('请先勾选作业单元', 'warn');
   try {
@@ -514,7 +534,10 @@ async function saveNewUnit() {
       <div class="drawer-panel">
         <div class="drawer-head">
           <strong>{{ detailUnit.code }} · {{ detailUnit.name }}</strong>
-          <button class="btn btn-sm" @click="detailUnit = null">关闭</button>
+          <div style="display: flex; gap: 6px">
+            <button class="btn btn-sm btn-primary" @click="exportUnitDossier">📦 导出交付档案</button>
+            <button class="btn btn-sm" @click="detailUnit = null">关闭</button>
+          </div>
         </div>
         <div class="drawer-body" style="display: grid; gap: 16px">
           <div>
