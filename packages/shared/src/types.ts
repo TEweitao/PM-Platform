@@ -406,7 +406,10 @@ export type AgentReadToolKey =
   | 'query_progress_and_alerts'
   | 'query_ledger'
   | 'query_settlement'
-  | 'query_health';
+  | 'query_health'
+  | 'list_doc_templates'
+  | 'query_daily_brief'
+  | 'query_scheduled_tasks';
 
 /** 可起草登记类型标识 */
 export type AiDraftKind =
@@ -414,7 +417,11 @@ export type AiDraftKind =
   | 'supervision'
   | 'change_request'
   | 'unit_progress'
-  | 'dashboard_widget';
+  | 'dashboard_widget'
+  | 'document_draft'
+  | 'daily_report'
+  | 'unit_issue'
+  | 'scheduled_task';
 
 /** 场景覆盖模型配置（多模态识图 / 看板编排） */
 export interface AiScenarioModelOverride {
@@ -569,6 +576,25 @@ export interface DocVariableItem {
   sample?: string;
 }
 
+/** 文档盖章工坊摆放位置快照（含普通章与多页骑缝章） */
+export interface DocSealPlacement {
+  id: string;
+  sealId: string;
+  sealName?: string;
+  /** 0-indexed 页码（骑缝章忽略单页索引，自动切片覆盖所有页） */
+  pageIndex: number;
+  /** 水平位置百分比（0~100） */
+  xPct: number;
+  /** 垂直位置百分比（0~100） */
+  yPct: number;
+  /** 印章宽度（mm） */
+  widthMm: number;
+  /** 旋转角度（度） */
+  rotateDeg: number;
+  /** 是否为多页右侧骑缝章 */
+  isStraddle?: boolean;
+}
+
 /** 自定义文档模板记录 */
 export interface DocTemplateRecord {
   id: string;
@@ -582,6 +608,8 @@ export interface DocTemplateRecord {
   htmlContent?: string;
   fieldsSchema: DocFieldBinding[];
   sealSlots: DocSealSlot[];
+  /** 文档定义标签（供检索与 AI 匹配） */
+  tags?: string[];
   version: number;
   isActive: boolean;
   createdBy: string;
@@ -593,12 +621,17 @@ export interface DocTemplateRecord {
 export interface DocSealRecord {
   id: string;
   projectId: string;
+  sectionId?: string | null;
   name: string;
   ownerOrg: string;
   sealType: string;
   widthMm: number;
   heightMm: number;
   allowedRoles: ProjectRoleCode[];
+  /** 指定授权用户白名单（为空表示仅按角色与标段授权） */
+  allowedUserIds?: string[];
+  /** 是否启用独立用印 PIN 口令保护 */
+  hasPin?: boolean;
   requireConfirm: boolean;
   isActive: boolean;
   canUse?: boolean;
@@ -623,9 +656,150 @@ export interface DocGenerationRecord {
   fileName: string;
   attachmentId?: string;
   sealIds: string[];
+  placements?: DocSealPlacement[];
+  /** 唯一防伪核验码（如 VER-20261223-A1B2C3） */
+  verifyCode?: string;
+  status?: 'issued' | 'voided';
+  voidReason?: string;
+  voidedBy?: string;
+  voidedAt?: string;
   snapshot: Record<string, unknown>;
   renderedHtml: string;
   fileSha256: string;
   createdBy: string;
+  createdAt: string;
+}
+
+/* ======================== 统一提醒、项目日报、单元卡点与定时任务 ======================== */
+
+/** 统一到期提醒汇总结构 */
+export interface ReminderSummary {
+  total: number;
+  overdue: number;
+  urgent: number;
+  watch: number;
+  items: Array<{
+    id: string;
+    level: 'overdue' | 'urgent' | 'watch';
+    category: string;
+    title: string;
+    dueDate: string;
+    sectionId?: string;
+    sectionCode?: string;
+  }>;
+}
+
+/** 标段/项目每日速报记录 */
+export interface DailyReportRecord {
+  id: string;
+  projectId: string;
+  sectionId: string | null;
+  sectionCode?: string;
+  sectionName?: string;
+  reportDate: string;
+  progressSummary: string;
+  nextPlan: string;
+  issueNote: string;
+  weatherNote: string;
+  metrics: Record<string, unknown>;
+  createdBy: string;
+  createdByName?: string;
+  updatedAt: string;
+}
+
+/** 作业单元问题卡点状态与严重程度 */
+export type UnitIssueStatus = '待处理' | '跟进中' | '已闭环';
+export type UnitIssueSeverity = '低' | '中' | '高' | '紧急';
+
+/** 通用作业单元问题卡点记录 */
+export interface UnitIssueRecord {
+  id: string;
+  projectId: string;
+  sectionId: string | null;
+  sectionCode?: string;
+  sectionName?: string;
+  workUnitId: string | null;
+  workUnitCode: string;
+  workUnitName: string;
+  category: string;
+  severity: UnitIssueSeverity;
+  title: string;
+  description: string;
+  ownerParty: string;
+  status: UnitIssueStatus;
+  resolution: string;
+  reportedBy: string;
+  closedAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 五段式标准项目日报预览汇总 */
+export interface DailyBriefPreview {
+  date: string;
+  projectName: string;
+  projectCode: string;
+  stats: {
+    totalUnits: number;
+    completedUnits: number;
+    completionRate: number;
+    todayCompleted: number;
+    openIssues: number;
+    todayNewIssues: number;
+    submittedSections: number;
+    totalSections: number;
+  };
+  sectionReports: DailyReportRecord[];
+  missingSections: Array<{ id: string; code: string; name: string }>;
+  openIssues: UnitIssueRecord[];
+  alerts: ReminderSummary['items'];
+  markdownText: string;
+}
+
+/** 内置定时任务类型 */
+export type ScheduledTaskType = 'due_reminder' | 'daily_brief' | 'daily_chase' | 'agent_prompt';
+/** 内置定时任务调度周期 */
+export type ScheduledTaskKind = 'daily' | 'workdays' | 'weekly' | 'monthly' | 'once';
+
+/** 内置定时任务记录 */
+export interface ScheduledTaskRecord {
+  id: string;
+  projectId: string;
+  name: string;
+  taskType: ScheduledTaskType;
+  scheduleKind: ScheduledTaskKind;
+  runTime: string;
+  weekdays: number[];
+  dayOfMonth: number;
+  runDate: string;
+  recipientMode: 'self' | 'roles' | 'all_channels';
+  recipientRoles: ProjectRoleCode[];
+  prompt: string;
+  enabled: boolean;
+  ownerUserId: string;
+  ownerName: string;
+  ownerRole: string;
+  ownerScopes: string[];
+  lastRunSlot: string;
+  lastRunAt: string;
+  lastStatus: string;
+  lastSummary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 定时任务执行日志记录 */
+export interface ScheduledTaskLogRecord {
+  id: string;
+  projectId: string;
+  taskId: string;
+  taskName: string;
+  taskType: ScheduledTaskType;
+  triggerSource: 'cron' | 'manual';
+  ok: boolean;
+  summary: string;
+  outputPreview: string;
+  errorMsg: string;
+  durationMs: number;
   createdAt: string;
 }

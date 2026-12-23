@@ -146,6 +146,18 @@ async function saveLayout(asNew = false) {
   }
 }
 
+async function pushReminders() {
+  try {
+    const res = await apiRequest<{ summary: { total: number; overdue: number; urgent: number } }>(
+      `/api/v1/projects/${projectId.value}/reminders/push`,
+      { method: 'POST' },
+    );
+    store.toast(`已推送到期提醒：共 ${res.summary.total} 项（逾期 ${res.summary.overdue} / 紧急 ${res.summary.urgent}）`, 'ok');
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  }
+}
+
 async function runAgentCompose() {
   if (!agentPrompt.value.trim()) return;
   agentRunning.value = true;
@@ -253,6 +265,7 @@ async function runAgentCompose() {
       </div>
 
       <div v-if="store.canWrite('dashboard')" style="display: flex; gap: 8px; flex-wrap: wrap">
+        <button class="btn btn-sm" @click="pushReminders">🔔 推送提醒</button>
         <button class="btn btn-sm btn-primary" @click="openCreateWidget">+ 新建看板卡片</button>
         <button class="btn btn-sm" @click="showAgent = !showAgent">✨ Agent 智能构建</button>
         <button class="btn btn-sm" @click="editMode = !editMode">{{ editMode ? '退出编辑' : '🛠️ 编辑排布' }}</button>

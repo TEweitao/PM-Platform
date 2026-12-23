@@ -44,6 +44,7 @@ const navItems = computed<NavItem[]>(() => {
     { key: 'progress', label: '施工进度', path: `/p/${pid}/progress`, group: 'exec', icon: '🚧' },
     { key: 'settlement', label: '月度结算', path: `/p/${pid}/settlement`, group: 'exec', icon: '💰' },
     { key: 'notice', label: '文档与签章', path: `/p/${pid}/docs`, group: 'exec', icon: '📜' },
+    { key: 'dashboard', label: '日报与调度', path: `/p/${pid}/daily`, group: 'exec', icon: '📅' },
     { key: 'admin', label: '项目设置与权限', path: `/p/${pid}/admin`, group: 'gov', icon: '⚙️' },
   ];
 });

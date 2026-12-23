@@ -437,6 +437,86 @@ const DDL_STATEMENTS = [
     created_at TEXT NOT NULL
   )`,
 
+  // 28. 标段/项目每日速报
+  `CREATE TABLE IF NOT EXISTS daily_reports (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    section_id TEXT REFERENCES sections(id) ON DELETE SET NULL,
+    report_date TEXT NOT NULL,
+    progress_summary TEXT DEFAULT '',
+    next_plan TEXT DEFAULT '',
+    issue_note TEXT DEFAULT '',
+    weather_note TEXT DEFAULT '',
+    metrics_json TEXT NOT NULL DEFAULT '{}',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+
+  // 29. 通用作业单元卡点/问题追踪表
+  `CREATE TABLE IF NOT EXISTS unit_issues (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    section_id TEXT REFERENCES sections(id) ON DELETE SET NULL,
+    work_unit_id TEXT REFERENCES work_units(id) ON DELETE SET NULL,
+    work_unit_code TEXT DEFAULT '',
+    work_unit_name TEXT DEFAULT '',
+    category TEXT DEFAULT '现场协调',
+    severity TEXT NOT NULL DEFAULT '中',
+    title TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    owner_party TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT '待处理',
+    resolution TEXT DEFAULT '',
+    reported_by TEXT NOT NULL,
+    closed_at TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+
+  // 30. 内置定时任务表
+  `CREATE TABLE IF NOT EXISTS scheduled_tasks (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    task_type TEXT NOT NULL,
+    schedule_kind TEXT NOT NULL DEFAULT 'daily',
+    run_time TEXT NOT NULL DEFAULT '08:30',
+    weekdays_json TEXT NOT NULL DEFAULT '[]',
+    day_of_month INTEGER NOT NULL DEFAULT 1,
+    run_date TEXT DEFAULT '',
+    recipient_mode TEXT NOT NULL DEFAULT 'self',
+    recipient_roles_json TEXT NOT NULL DEFAULT '[]',
+    prompt TEXT DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    owner_user_id TEXT NOT NULL,
+    owner_name TEXT DEFAULT '',
+    owner_role TEXT DEFAULT '',
+    owner_scopes_json TEXT NOT NULL DEFAULT '["ALL"]',
+    last_run_slot TEXT DEFAULT '',
+    last_run_at TEXT DEFAULT '',
+    last_status TEXT DEFAULT '',
+    last_summary TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+
+  // 31. 定时任务执行日志表
+  `CREATE TABLE IF NOT EXISTS scheduled_task_logs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL,
+    task_name TEXT NOT NULL,
+    task_type TEXT NOT NULL,
+    trigger_source TEXT NOT NULL DEFAULT 'cron',
+    ok INTEGER NOT NULL DEFAULT 1,
+    summary TEXT DEFAULT '',
+    output_preview TEXT DEFAULT '',
+    error_msg TEXT DEFAULT '',
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  )`,
+
   // 关键高频查询索引
   `CREATE INDEX IF NOT EXISTS idx_sections_proj ON sections(project_id)`,
   `CREATE INDEX IF NOT EXISTS idx_units_proj_sec ON work_units(project_id, section_id)`,
@@ -449,13 +529,39 @@ const DDL_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_doc_tpl_proj ON doc_templates(project_id, biz_type)`,
   `CREATE INDEX IF NOT EXISTS idx_doc_seal_proj ON doc_seals(project_id, is_active)`,
   `CREATE INDEX IF NOT EXISTS idx_doc_gen_proj ON doc_generations(project_id, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_daily_reports_proj_date ON daily_reports(project_id, report_date)`,
+  `CREATE INDEX IF NOT EXISTS idx_unit_issues_proj_status ON unit_issues(project_id, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_sched_tasks_proj ON scheduled_tasks(project_id, enabled)`,
+  `CREATE INDEX IF NOT EXISTS idx_sched_logs_proj_time ON scheduled_task_logs(project_id, created_at)`,
 ];
 
+/** 幂等补齐已有数据表新增列（兼容 SQLite 与 PostgreSQL 双驱动） */
+async function ensureColumn(db: DbClient, table: string, column: string, columnDef: string): Promise<void> {
+  try {
+    await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${columnDef}`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+    if (msg.includes('duplicate column') || msg.includes('already exists')) return;
+    throw err;
+  }
+}
+
 /**
- * 执行幂等建表与索引迁移
+ * 执行幂等建表、增量列迁移与索引迁移
  */
 export async function runMigrations(db: DbClient): Promise<void> {
   for (const ddl of DDL_STATEMENTS) {
     await db.exec(ddl);
   }
+  // v0.3.0 文档中心与电子签章 2.0 增量列升级
+  await ensureColumn(db, 'doc_templates', 'tags_json', `TEXT NOT NULL DEFAULT '[]'`);
+  await ensureColumn(db, 'doc_seals', 'section_id', `TEXT`);
+  await ensureColumn(db, 'doc_seals', 'allowed_user_ids_json', `TEXT NOT NULL DEFAULT '[]'`);
+  await ensureColumn(db, 'doc_seals', 'pin_hash', `TEXT NOT NULL DEFAULT ''`);
+  await ensureColumn(db, 'doc_generations', 'verify_code', `TEXT NOT NULL DEFAULT ''`);
+  await ensureColumn(db, 'doc_generations', 'status', `TEXT NOT NULL DEFAULT 'issued'`);
+  await ensureColumn(db, 'doc_generations', 'void_reason', `TEXT NOT NULL DEFAULT ''`);
+  await ensureColumn(db, 'doc_generations', 'voided_by', `TEXT NOT NULL DEFAULT ''`);
+  await ensureColumn(db, 'doc_generations', 'voided_at', `TEXT NOT NULL DEFAULT ''`);
+  await ensureColumn(db, 'doc_generations', 'placements_json', `TEXT NOT NULL DEFAULT '[]'`);
 }

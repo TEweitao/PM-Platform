@@ -10,6 +10,7 @@ import { useRoute } from 'vue-router';
 import type {
   DocBizType,
   DocGenerationRecord,
+  DocSealPlacement,
   DocSealRecord,
   DocTemplateRecord,
   DocVariableItem,
@@ -18,6 +19,7 @@ import type {
 import { apiRequest, apiUploadForm, authorizedUrl } from '../api/client';
 import { useAppStore } from '../stores/app';
 import { generateOfficialSealPng, removeWhiteBgToPngFile } from '../utils/seal-canvas';
+import DocSealStudio from '../components/DocSealStudio.vue';
 
 const route = useRoute();
 const store = useAppStore();
@@ -84,10 +86,13 @@ async function loadAll() {
 
   const qBizType = route.query.bizType ? (String(route.query.bizType) as DocBizType) : undefined;
   const qBizId = route.query.bizId ? String(route.query.bizId) : undefined;
+  const qTplId = route.query.templateId ? String(route.query.templateId) : undefined;
+  const qTitle = route.query.title ? String(route.query.title) : undefined;
   if (qBizType) genForm.bizType = qBizType;
   if (qBizId) genForm.bizId = qBizId;
-
-  if (!genForm.templateId && templates.value.length > 0) {
+  if (qTplId && templates.value.some((t) => t.id === qTplId)) {
+    genForm.templateId = qTplId;
+  } else if (!genForm.templateId && templates.value.length > 0) {
     const matched = qBizType
       ? templates.value.find((t) => t.bizType === qBizType && t.isActive)
       : undefined;
@@ -95,6 +100,7 @@ async function loadAll() {
   }
 
   await refreshPreviewContext();
+  if (qTitle) genForm.title = qTitle;
 }
 
 async function refreshPreviewContext() {
@@ -201,6 +207,7 @@ const uploadForm = reactive<{
   bizType: DocBizType;
   format: 'docx' | 'xlsx' | 'html';
   description: string;
+  tagsText: string;
   htmlContent: string;
 }>({
   name: '',
@@ -208,10 +215,102 @@ const uploadForm = reactive<{
   bizType: 'ledger',
   format: 'docx',
   description: '',
+  tagsText: '',
   htmlContent: '',
 });
 const uploadFile = ref<File | null>(null);
 const uploadingTpl = ref(false);
+const analyzingTpl = ref(false);
+const tplTagFilter = ref('');
+
+// 可视化盖章工坊 & 防伪核验
+const showStudio = ref(false);
+const showVerifyModal = ref(false);
+const verifyInputCode = ref('');
+const verifyResult = ref<Record<string, unknown> | null>(null);
+const studioPlacements = ref<DocSealPlacement[]>([]);
+
+const filteredTemplates = computed(() => {
+  const kw = tplTagFilter.value.trim().toLowerCase();
+  if (!kw) return templates.value;
+  return templates.value.filter((t) => `${t.name} ${t.category} ${(t.tags || []).join(' ')}`.toLowerCase().includes(kw));
+});
+
+async function runAnalyzeTemplate() {
+  analyzingTpl.value = true;
+  try {
+    let res: { suggestedName: string; category: string; bizType: DocBizType; tags: string[]; mode: string };
+    if (uploadFile.value) {
+      const fd = new FormData();
+      fd.append('file', uploadFile.value);
+      res = await apiUploadForm(`/api/v1/projects/${projectId.value}/docs/templates/analyze`, fd);
+    } else {
+      res = await apiRequest(`/api/v1/projects/${projectId.value}/docs/templates/analyze`, {
+        method: 'POST',
+        body: { fileName: uploadForm.name || 'template.html', textContent: uploadForm.htmlContent },
+      });
+    }
+    if (!uploadForm.name && res.suggestedName) uploadForm.name = res.suggestedName;
+    if (res.category) uploadForm.category = res.category;
+    if (res.bizType) uploadForm.bizType = res.bizType;
+    if (Array.isArray(res.tags)) uploadForm.tagsText = res.tags.join(', ');
+    store.toast(`模板分析完成（${res.mode === 'llm' ? 'AI 智能' : '本地规则'}），已填充推荐分类与标签`, 'ok');
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  } finally {
+    analyzingTpl.value = false;
+  }
+}
+
+async function runVerifyCode() {
+  if (!verifyInputCode.value.trim()) return;
+  try {
+    verifyResult.value = await apiRequest<Record<string, unknown>>(
+      `/api/v1/projects/${projectId.value}/docs/verify/${encodeURIComponent(verifyInputCode.value.trim())}`,
+    );
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  }
+}
+
+async function voidGeneration(g: DocGenerationRecord) {
+  const reason = prompt(`请输入作废「${g.title}」的原因`, '信息变更重新签发');
+  if (!reason) return;
+  await apiRequest(`/api/v1/projects/${projectId.value}/docs/generations/${g.id}/void`, {
+    method: 'PATCH',
+    body: { reason },
+  });
+  await loadAll();
+  store.toast('已作废该签发记录并写入审计日志', 'ok');
+}
+
+async function handleStudioIssue(payload: { placements: DocSealPlacement[]; sealGrantTokens: Record<string, string> }) {
+  showStudio.value = false;
+  studioPlacements.value = payload.placements;
+  try {
+    const created = await apiRequest<DocGenerationRecord>(`/api/v1/projects/${projectId.value}/docs/generate`, {
+      method: 'POST',
+      body: {
+        templateId: genForm.templateId,
+        bizType: genForm.bizType,
+        bizId: genForm.bizId || undefined,
+        title: genForm.title,
+        docNo: genForm.docNo,
+        values: fieldValues.value,
+        items: loopItems.value,
+        sealBindings: sealBindings.value,
+        sealGrantTokens: payload.sealGrantTokens,
+        placements: payload.placements,
+        archiveToAttachment: genForm.archiveToAttachment,
+      },
+    });
+    activePreviewGen.value = created;
+    await loadAll();
+    store.toast(`签发成功！防伪核验码：${created.verifyCode || ''}`, 'ok');
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  }
+}
 
 const editingTpl = ref<DocTemplateRecord | null>(null);
 const showVarDrawer = ref(false);
@@ -250,12 +349,16 @@ async function submitTemplateUpload() {
       fd.append('category', uploadForm.category);
       fd.append('bizType', uploadForm.bizType);
       fd.append('description', uploadForm.description);
+      fd.append('tags', uploadForm.tagsText);
       fd.append('file', uploadFile.value);
       await apiUploadForm(`/api/v1/projects/${projectId.value}/docs/templates`, fd);
     } else {
       await apiRequest(`/api/v1/projects/${projectId.value}/docs/templates`, {
         method: 'POST',
-        body: { ...uploadForm },
+        body: {
+          ...uploadForm,
+          tags: uploadForm.tagsText.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean),
+        },
       });
     }
     showUploadModal.value = false;
@@ -325,6 +428,7 @@ const sealUploadForm = reactive({
   heightMm: 42,
   autoRemoveBg: true,
   requireConfirm: true,
+  pin: '',
   allowedRoles: ['owner_admin', 'owner_staff'] as ProjectRoleCode[],
 });
 const sealPickedFile = ref<File | null>(null);
@@ -338,6 +442,7 @@ const sealMakerForm = reactive({
   color: '#d92121',
   widthMm: 42,
   heightMm: 42,
+  pin: '',
   allowedRoles: ['owner_admin', 'owner_staff'] as ProjectRoleCode[],
 });
 const sealMakerPreview = ref('');
@@ -375,11 +480,13 @@ async function submitUploadedSeal() {
     fd.append('heightMm', String(sealUploadForm.heightMm));
     fd.append('requireConfirm', String(sealUploadForm.requireConfirm));
     fd.append('allowedRoles', JSON.stringify(sealUploadForm.allowedRoles));
+    if (sealUploadForm.pin.trim()) fd.append('pin', sealUploadForm.pin.trim());
     fd.append('file', sealPickedFile.value);
     await apiUploadForm(`/api/v1/projects/${projectId.value}/docs/seals`, fd);
     sealPickedFile.value = null;
     sealPickedPreview.value = '';
     sealUploadForm.name = '';
+    sealUploadForm.pin = '';
     await loadAll();
     store.toast('电子章已入库并完成权限绑定', 'ok');
   } catch (err) {
@@ -411,8 +518,10 @@ async function submitGeneratedSeal() {
     fd.append('heightMm', String(sealMakerForm.shape === 'oval' ? Math.round(sealMakerForm.widthMm * 0.72) : sealMakerForm.heightMm));
     fd.append('requireConfirm', 'true');
     fd.append('allowedRoles', JSON.stringify(sealMakerForm.allowedRoles));
+    if (sealMakerForm.pin.trim()) fd.append('pin', sealMakerForm.pin.trim());
     fd.append('file', sealMakerFile.value);
     await apiUploadForm(`/api/v1/projects/${projectId.value}/docs/seals`, fd);
+    sealMakerForm.pin = '';
     await loadAll();
     store.toast('在线制作电子章已入库', 'ok');
   } catch (err) {
@@ -459,6 +568,7 @@ watch(projectId, loadAll);
           </div>
         </div>
         <div style="display: flex; gap: 8px; flex-wrap: wrap">
+          <button class="btn btn-sm" @click="showVerifyModal = true; verifyResult = null">🔍 防伪核验</button>
           <button class="btn btn-sm" @click="showVarDrawer = !showVarDrawer">📖 规格字段字典</button>
           <button v-if="canWriteDoc" class="btn btn-sm" @click="importPresets('all')">📘 加载内置样板</button>
           <button v-if="canWriteDoc" class="btn btn-sm btn-primary" @click="activeTab = 'templates'; showUploadModal = true">
@@ -648,6 +758,7 @@ watch(projectId, loadAll);
             >
               ⬇ 下载 {{ activePreviewGen.format.toUpperCase() }} 原文件
             </a>
+            <button class="btn btn-sm" @click="studioPlacements = activePreviewGen.placements || []; showStudio = true">🎨 盖章工坊 / 导出PDF</button>
             <button class="btn btn-sm" @click="printPreview">🖨️ 打印 / 另存 PDF</button>
           </div>
         </div>
@@ -671,6 +782,9 @@ watch(projectId, loadAll);
     <!-- ==================== Tab 2: 模板中心 ==================== -->
     <div v-else-if="activeTab === 'templates'" style="display: grid; gap: 14px">
       <div class="card">
+        <div style="display: flex; gap: 8px; margin-bottom: 10px">
+          <input v-model="tplTagFilter" class="input" style="max-width: 280px" placeholder="按名称、分类或定义标签检索模板..." />
+        </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
@@ -685,15 +799,18 @@ watch(projectId, loadAll);
               </tr>
             </thead>
             <tbody>
-              <tr v-if="templates.length === 0">
+              <tr v-if="filteredTemplates.length === 0">
                 <td colspan="7" style="text-align: center; color: var(--muted); padding: 24px">
-                  暂无模板，请点击右上角“导入文档模板”或“加载内置样板”
+                  暂无匹配模板，请点击右上角“导入文档模板”或“加载内置样板”
                 </td>
               </tr>
-              <tr v-for="t in templates" :key="t.id">
+              <tr v-for="t in filteredTemplates" :key="t.id">
                 <td>
                   <strong>{{ t.name }}</strong>
                   <div style="font-size: 11px; color: var(--muted)">{{ t.description || t.fileName }}</div>
+                  <div v-if="t.tags?.length" style="display: flex; gap: 4px; flex-wrap: wrap; margin-top: 3px">
+                    <span v-for="tg in t.tags" :key="tg" class="tag" style="font-size: 10px">{{ tg }}</span>
+                  </div>
                 </td>
                 <td><span class="tag tag-info">{{ t.format.toUpperCase() }}</span></td>
                 <td>{{ t.bizType }}</td>
@@ -811,6 +928,7 @@ watch(projectId, loadAll);
               </label>
             </div>
           </div>
+          <div><label class="field-label">独立用印 PIN 口令（可选，设置后每次用章需先解锁）</label><input v-model="sealUploadForm.pin" type="password" class="input" placeholder="留空表示免口令" /></div>
           <button class="btn btn-primary btn-sm" @click="submitUploadedSeal">保存上传的电子章</button>
         </div>
 
@@ -840,6 +958,7 @@ watch(projectId, loadAll);
                   {{ r.label }}
                 </label>
               </div>
+              <input v-model="sealMakerForm.pin" type="password" class="input" placeholder="可选：独立用印 PIN 口令" style="margin-top: 4px" />
               <button class="btn btn-primary btn-sm" style="margin-top: 4px" @click="submitGeneratedSeal">✨ 生成并写入电子章库</button>
             </div>
           </div>
@@ -882,13 +1001,14 @@ watch(projectId, loadAll);
               <th>使用模板</th>
               <th>格式</th>
               <th>用章数</th>
+              <th>防伪码 / 状态</th>
               <th>SHA-256 指纹</th>
               <th>操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-if="generations.length === 0">
-              <td colspan="7" style="text-align: center; color: var(--muted); padding: 24px">暂无文档生成记录</td>
+              <td colspan="8" style="text-align: center; color: var(--muted); padding: 24px">暂无文档生成记录</td>
             </tr>
             <tr v-for="g in generations" :key="g.id">
               <td class="num">{{ g.createdAt.slice(0, 16).replace('T', ' ') }}</td>
@@ -899,9 +1019,17 @@ watch(projectId, loadAll);
               <td>{{ g.templateName }} (v{{ g.templateVersion }})</td>
               <td><span class="tag tag-info">{{ g.format.toUpperCase() }}</span></td>
               <td class="num">{{ g.sealIds.length }} 枚</td>
+              <td>
+                <code v-if="g.verifyCode" style="font-size: 11px">{{ g.verifyCode }}</code>
+                <span class="tag" :class="g.status === 'voided' ? 'tag-err' : 'tag-ok'" style="margin-left: 4px">
+                  {{ g.status === 'voided' ? '已作废' : '已签发' }}
+                </span>
+              </td>
               <td><code>{{ g.fileSha256.slice(0, 14) }}...</code></td>
-              <td style="display: flex; gap: 6px">
-                <button class="btn btn-sm btn-primary" @click="activePreviewGen = g; activeTab = 'generate'">预览 / 打印</button>
+              <td style="display: flex; gap: 6px; flex-wrap: wrap">
+                <button class="btn btn-sm btn-primary" @click="activePreviewGen = g; activeTab = 'generate'">预览</button>
+                <button class="btn btn-sm" @click="activePreviewGen = g; studioPlacements = g.placements || []; showStudio = true">工坊/PDF</button>
+                <button v-if="canWriteDoc && g.status !== 'voided'" class="btn btn-sm btn-danger" @click="voidGeneration(g)">作废</button>
                 <a class="btn btn-sm" :href="authorizedUrl(`/api/v1/projects/${projectId}/docs/generations/${g.id}/download`)">下载</a>
               </td>
             </tr>
@@ -933,10 +1061,16 @@ watch(projectId, loadAll);
                 <option value="settlement">月度结算核验单</option>
               </select>
             </div>
+            <div class="col-12"><label class="field-label">定义标签（逗号分隔，可点击下方智能解析自动生成）</label><input v-model="uploadForm.tagsText" class="input" placeholder="如：变更, 造价, 签章" /></div>
           </div>
           <div>
             <label class="field-label">上传模板文件 (.docx / .xlsx / .html)</label>
-            <input type="file" accept=".docx,.xlsx,.html,.htm" @change="onTplFilePicked" />
+            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
+              <input type="file" accept=".docx,.xlsx,.html,.htm" @change="onTplFilePicked" />
+              <button type="button" class="btn btn-sm" :disabled="analyzingTpl" @click="runAnalyzeTemplate">
+                {{ analyzingTpl ? '分析中...' : '✨ 智能解析分类与标签' }}
+              </button>
+            </div>
           </div>
           <div v-if="!uploadFile">
             <label class="field-label">或直接粘贴 HTML 模板内容</label>
@@ -951,5 +1085,46 @@ watch(projectId, loadAll);
         </div>
       </div>
     </div>
+
+    <!-- 防伪核验码查验弹窗 -->
+    <div v-if="showVerifyModal" class="overlay-mask center" @click.self="showVerifyModal = false">
+      <div class="modal-box" style="width: min(460px, 100%)">
+        <div class="modal-head"><strong>🔍 文档防伪核验码查验</strong><button class="btn btn-sm" @click="showVerifyModal = false">关闭</button></div>
+        <div class="modal-body" style="display: grid; gap: 10px">
+          <div style="display: flex; gap: 8px">
+            <input v-model="verifyInputCode" class="input" placeholder="输入 VER-YYYYMMDD-XXXXXX" @keyup.enter="runVerifyCode" />
+            <button class="btn btn-primary btn-sm" @click="runVerifyCode">核验</button>
+          </div>
+          <div v-if="verifyResult" class="card" style="background: var(--fill-2); font-size: 13px; display: grid; gap: 4px">
+            <div>
+              核验结果：
+              <span class="tag" :class="verifyResult.valid ? 'tag-ok' : 'tag-err'">
+                {{ verifyResult.status === 'issued' ? '真伪有效（已签发）' : verifyResult.status === 'voided' ? '该文件已作废' : '未查到对应签发记录' }}
+              </span>
+            </div>
+            <template v-if="verifyResult.status !== 'not_found'">
+              <div>文档标题：<strong>{{ verifyResult.title }}</strong></div>
+              <div>模板版本：{{ verifyResult.templateName }} v{{ verifyResult.templateVersion }} · 用章 {{ verifyResult.sealCount }} 枚</div>
+              <div>SHA-256：<code>{{ String(verifyResult.fileSha256 || '').slice(0, 20) }}...</code></div>
+              <div v-if="verifyResult.status === 'voided'" style="color: var(--err)">作废原因：{{ verifyResult.voidReason }}（{{ verifyResult.voidedAt }}）</div>
+            </template>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 全屏可视化盖章工坊 -->
+    <DocSealStudio
+      v-if="showStudio && activePreviewGen"
+      :project-id="projectId"
+      :title="activePreviewGen.title"
+      :rendered-html="activePreviewGen.renderedHtml"
+      :seals="seals"
+      :verify-code="activePreviewGen.verifyCode"
+      :initial-placements="studioPlacements"
+      :can-issue="canWriteDoc"
+      @close="showStudio = false"
+      @issue="handleStudioIssue"
+    />
   </div>
 </template>

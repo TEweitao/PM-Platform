@@ -62,3 +62,9 @@
 - 正式收口 `Unreleased` 自定义文档模板与电子签章 v1，并新增 AI 安全边界护栏 2.0（`core/ai-guard.ts` + SSRF 防护 + 限流）、现场照片工程水印中心（5 套通用样式 + 动态单元字段 + GPS 定位）、月度结算逐项智能核验引擎（`/settlement/verify` + CSV 导出）、工程变更造价自动测算（`/ledgers/changes/assess`）、工程量多编号批量筛选与双表 Excel 导出、图纸查看器 25×/快捷键/双指捏合、台账抽屉附件与监理三档多标段联合通知、以及移动端专属首屏驾驶舱与 PWA `manifest.json`。
 - 全仓 Monorepo 版本号升级至 `0.2.0`，在 `platform.test.ts` 新增第 13~16 项自动化测试（含零硬编码静态扫描门禁）。
 - 涉及专题页：`topics/roadmap.md`、`topics/document-center.md`、`topics/dashboard-agent.md`。
+
+## [2026-12-23] milestone | 发布 v0.3.0（文档签章 2.0 + 提醒 + 定时调度 + 项目日报与卡点）
+- 升级 `@pmp/shared` 与 `migrate.ts`（双驱动 `ensureColumn` 增量迁移 + 新增 `daily_reports`、`unit_issues`、`scheduled_tasks`、`scheduled_task_logs` 共 4 张表，累计 31 张业务表）。
+- 升级文档中心 2.0：模板定义标签与 `/docs/templates/analyze` 智能解析、电子章标段/用户白名单/`scrypt` PIN 口令与一次性授权令牌、`DocSealStudio.vue` 三栏可视化盖章工坊、`pdf-lib` 真实盖章与多页骑缝章 PDF 导出、`VER-` 防伪核验码与作废流程。
+- 新增统一 5 类到期提醒引擎、标段每日速报、单元卡点闭环、五段式项目日报简讯、原生 Node 定时任务心跳调度器（`modules/scheduler.ts`）与 AI 助手 2.0 新工具链（`list_doc_templates`、`query_daily_brief`、`query_scheduled_tasks` 与 4 类新草稿）。
+- 在 `platform.test.ts` 新增第 17~20 项集成测试，并升级全仓版本号至 `0.3.0`。

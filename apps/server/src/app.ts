@@ -29,10 +29,13 @@ import { registerHealthRoutes } from './modules/health.js';
 import { registerDemoRoutes } from './modules/demo.js';
 import { registerAiAssistantRoutes } from './modules/ai-assistant.js';
 import { registerDocumentRoutes } from './modules/documents.js';
+import { registerDailyScheduleRoutes } from './modules/daily-schedule.js';
+import { registerSchedulerRoutes, startTaskScheduler } from './modules/scheduler.js';
 
 export interface BuildAppOptions extends CreateDbOptions {
   dataDir?: string;
   webDistDir?: string;
+  disableScheduler?: boolean;
 }
 
 /**
@@ -71,6 +74,16 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{ app: Fasti
   registerDemoRoutes(app, ctx);
   registerAiAssistantRoutes(app, ctx);
   registerDocumentRoutes(app, ctx);
+  registerDailyScheduleRoutes(app, ctx);
+  registerSchedulerRoutes(app, ctx);
+
+  // 非测试环境启动内置定时任务心跳调度器，停机时自动清理定时器
+  if (!opts.disableScheduler && !process.env.VITEST) {
+    const stopScheduler = startTaskScheduler(ctx);
+    app.addHook('onClose', async () => {
+      stopScheduler();
+    });
+  }
 
   // 生产模式或存在前端构建产物时，同源托管 Vue SPA
   const candidateWebDir =

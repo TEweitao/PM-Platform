@@ -167,6 +167,118 @@ async function runLocalFallbackChat(
     };
   }
 
+  if (/日报|速报/.test(text) && /登记|提交|填报|汇报|上报/.test(text) && writableKinds.includes('daily_report')) {
+    const out = await executeToolCall(
+      ctx,
+      projectId,
+      access,
+      settings,
+      'draft_daily_report',
+      { progressSummary: text, nextPlan: '', reportDate: todayDate() },
+      attachmentCtx,
+    );
+    if (out.draft) drafts.push(out.draft);
+    toolTrace.push({ tool: 'draft_daily_report', label: out.label, ok: true, summary: out.summary });
+    return {
+      reply: '已为您整理**每日速报草稿**，请补充所属标段与后续计划后点击 **「确认提交」**。',
+      drafts,
+      candidates,
+      toolTrace,
+    };
+  }
+
+  if (/卡点|阻工|协调问题/.test(text) && writableKinds.includes('unit_issue')) {
+    const out = await executeToolCall(
+      ctx,
+      projectId,
+      access,
+      settings,
+      'draft_unit_issue',
+      { title: text.slice(0, 32), description: text, severity: /紧急|严重/.test(text) ? '高' : '中' },
+      attachmentCtx,
+    );
+    if (out.draft) drafts.push(out.draft);
+    toolTrace.push({ tool: 'draft_unit_issue', label: out.label, ok: true, summary: out.summary });
+    return {
+      reply: '已为您起草**作业单元卡点登记**卡片，请核对严重度与关联编码后点击 **「确认提交」**。',
+      drafts,
+      candidates,
+      toolTrace,
+    };
+  }
+
+  if (/定时任务|每天.*提醒|每周.*汇报|自动推送/.test(text) && writableKinds.includes('scheduled_task')) {
+    const tMatch = text.match(/(\d{1,2}:\d{2})/);
+    const out = await executeToolCall(
+      ctx,
+      projectId,
+      access,
+      settings,
+      'draft_scheduled_task',
+      {
+        name: text.slice(0, 24),
+        taskType: /预警|到期/.test(text) ? 'due_reminder' : /催报/.test(text) ? 'daily_chase' : 'daily_brief',
+        scheduleKind: /工作日/.test(text) ? 'workdays' : 'daily',
+        runTime: tMatch ? tMatch[1].padStart(5, '0') : '08:30',
+      },
+      attachmentCtx,
+    );
+    if (out.draft) drafts.push(out.draft);
+    toolTrace.push({ tool: 'draft_scheduled_task', label: out.label, ok: true, summary: out.summary });
+    return {
+      reply: '已为您起草**个人定时任务**卡片，请核对周期与执行时间后点击 **「确认提交」**。',
+      drafts,
+      candidates,
+      toolTrace,
+    };
+  }
+
+  if (/文档模板|模板库|起草文档|生成.*单|生成.*函/.test(text)) {
+    if (/起草|生成/.test(text) && writableKinds.includes('document_draft')) {
+      const out = await executeToolCall(
+        ctx,
+        projectId,
+        access,
+        settings,
+        'draft_document',
+        { templateKeyword: text.slice(0, 12), title: text.slice(0, 30) },
+        attachmentCtx,
+      );
+      if (out.draft) drafts.push(out.draft);
+      toolTrace.push({ tool: 'draft_document', label: out.label, ok: true, summary: out.summary });
+      return {
+        reply: '已为您匹配文档模板并生成跳转卡片，点击 **「确认提交」** 后可直接跳转至可视化盖章工坊。',
+        drafts,
+        candidates,
+        toolTrace,
+      };
+    }
+    if (readTools.includes('list_doc_templates')) {
+      const out = await executeToolCall(ctx, projectId, access, settings, 'list_doc_templates', {}, attachmentCtx);
+      toolTrace.push({ tool: 'list_doc_templates', label: out.label, ok: true, summary: out.summary });
+      const list = (out.resultForLlm.templates as Array<{ name: string; format: string; category: string }>) || [];
+      return {
+        reply: list.length
+          ? `当前项目共启用 **${list.length}** 个文档模板：\n` + list.map((t) => `- **[${t.format.toUpperCase()}]** ${t.name}（${t.category}）`).join('\n')
+          : '当前项目暂无启用的文档模板，可前往「文档与签章」导入或加载内置样板。',
+        drafts,
+        candidates,
+        toolTrace,
+      };
+    }
+  }
+
+  if (/日报|简讯/.test(text) && readTools.includes('query_daily_brief')) {
+    const out = await executeToolCall(ctx, projectId, access, settings, 'query_daily_brief', {}, attachmentCtx);
+    toolTrace.push({ tool: 'query_daily_brief', label: out.label, ok: true, summary: out.summary });
+    return {
+      reply: String(out.resultForLlm.markdownText || '暂无日报数据。'),
+      drafts,
+      candidates,
+      toolTrace,
+    };
+  }
+
   if (/推进|标记|已完工|已验收|已竣工|开工/.test(text) && /把|将|区段|单元|推进|标记/.test(text) && writableKinds.includes('unit_progress')) {
     const stages = settings.stageConfig?.stages || [];
     const targetStage = stages.find((st) => text.includes(st)) || '已完工';

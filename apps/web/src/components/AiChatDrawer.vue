@@ -610,6 +610,48 @@ function removeDraft(draftId: string) {
             </div>
           </template>
 
+          <!-- 3.5) 文档起草跳转 -->
+          <template v-else-if="d.kind === 'document_draft'">
+            <div class="grid-12" style="gap: 8px">
+              <div class="col-6"><label class="field-label">匹配模板</label><input :value="(d.data as any).templateName" class="input" disabled /></div>
+              <div class="col-6"><label class="field-label">文档标题</label><input v-model="(d.data as any).title" class="input" :disabled="d.status === 'committed'" /></div>
+            </div>
+          </template>
+
+          <!-- 3.6) 标段每日速报 -->
+          <template v-else-if="d.kind === 'daily_report'">
+            <div class="grid-12" style="gap: 8px">
+              <div class="col-6"><label class="field-label">标段编码</label><input v-model="(d.data as any).sectionCode" class="input" placeholder="如 S01" :disabled="d.status === 'committed'" /></div>
+              <div class="col-6"><label class="field-label">日期</label><input v-model="(d.data as any).reportDate" type="date" class="input" :disabled="d.status === 'committed'" /></div>
+              <div class="col-12"><label class="field-label">今日进展</label><textarea v-model="(d.data as any).progressSummary" class="textarea" rows="2" :disabled="d.status === 'committed'" /></div>
+              <div class="col-12"><label class="field-label">后续计划</label><input v-model="(d.data as any).nextPlan" class="input" :disabled="d.status === 'committed'" /></div>
+            </div>
+          </template>
+
+          <!-- 3.7) 作业单元卡点登记 -->
+          <template v-else-if="d.kind === 'unit_issue'">
+            <div class="grid-12" style="gap: 8px">
+              <div class="col-6"><label class="field-label">卡点标题</label><input v-model="(d.data as any).title" class="input" :disabled="d.status === 'committed'" /></div>
+              <div class="col-3"><label class="field-label">单元编码</label><input v-model="(d.data as any).workUnitCode" class="input" :disabled="d.status === 'committed'" /></div>
+              <div class="col-3">
+                <label class="field-label">级别</label>
+                <select v-model="(d.data as any).severity" class="select" :disabled="d.status === 'committed'">
+                  <option value="低">低</option><option value="中">中</option><option value="高">高</option><option value="紧急">紧急</option>
+                </select>
+              </div>
+              <div class="col-12"><label class="field-label">问题描述</label><textarea v-model="(d.data as any).description" class="textarea" rows="2" :disabled="d.status === 'committed'" /></div>
+            </div>
+          </template>
+
+          <!-- 3.8) 定时任务起草 -->
+          <template v-else-if="d.kind === 'scheduled_task'">
+            <div class="grid-12" style="gap: 8px">
+              <div class="col-6"><label class="field-label">任务名称</label><input v-model="(d.data as any).name" class="input" :disabled="d.status === 'committed'" /></div>
+              <div class="col-3"><label class="field-label">周期</label><input v-model="(d.data as any).scheduleKind" class="input" :disabled="d.status === 'committed'" /></div>
+              <div class="col-3"><label class="field-label">时间</label><input v-model="(d.data as any).runTime" class="input" :disabled="d.status === 'committed'" /></div>
+            </div>
+          </template>
+
           <!-- 4) 单元阶段推进 / 5) 看板卡片 -->
           <template v-else>
             <div style="font-size: 13px; color: var(--text-2); background: var(--fill-2); padding: 8px 10px; border-radius: 6px">

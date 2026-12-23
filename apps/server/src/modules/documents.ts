@@ -13,6 +13,7 @@ import {
   type DocBizType,
   type DocFieldBinding,
   type DocGenerationRecord,
+  type DocSealPlacement,
   type DocSealRecord,
   type DocSealSlot,
   type DocTemplateFormat,
@@ -49,6 +50,30 @@ function safeJsonParse<T>(raw: unknown, fallback: T): T {
   return fallback;
 }
 
+/** 内存用印 PIN 授权令牌缓存（10 分钟有效，绑定 userId+projectId+sealId） */
+const SEAL_GRANT_TOKENS = new Map<string, { userId: string; projectId: string; sealId: string; exp: number }>();
+
+function hashSealPin(pin: string): string {
+  const salt = crypto.randomBytes(12).toString('hex');
+  const hash = crypto.scryptSync(pin, salt, 32).toString('hex');
+  return `scrypt$${salt}$${hash}`;
+}
+
+function verifySealPinHash(pin: string, stored: string): boolean {
+  if (!stored || !stored.startsWith('scrypt$')) return false;
+  const parts = stored.split('$');
+  if (parts.length !== 3) return false;
+  const expected = Buffer.from(parts[2], 'hex');
+  const actual = crypto.scryptSync(pin, parts[1], expected.length);
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+}
+
+function generateVerifyCode(): string {
+  const ymd = nowTimestamp().slice(0, 10).replace(/-/g, '');
+  const rand = crypto.randomBytes(4).toString('hex').slice(0, 6).toUpperCase();
+  return `VER-${ymd}-${rand}`;
+}
+
 function rowToTemplate(r: Record<string, unknown>): DocTemplateRecord {
   return {
     id: String(r.id),
@@ -62,6 +87,7 @@ function rowToTemplate(r: Record<string, unknown>): DocTemplateRecord {
     htmlContent: String(r.html_content || ''),
     fieldsSchema: safeJsonParse<DocFieldBinding[]>(r.fields_schema_json, []),
     sealSlots: safeJsonParse<DocSealSlot[]>(r.seal_slots_json, []),
+    tags: safeJsonParse<string[]>(r.tags_json, []),
     version: Number(r.version || 1),
     isActive: Number(r.is_active ?? 1) === 1,
     createdBy: String(r.created_by || ''),
@@ -70,21 +96,35 @@ function rowToTemplate(r: Record<string, unknown>): DocTemplateRecord {
   };
 }
 
-function rowToSeal(r: Record<string, unknown>, isSuperAdmin: boolean, roleCode: string): DocSealRecord {
+function rowToSeal(
+  r: Record<string, unknown>,
+  isSuperAdmin: boolean,
+  roleCode: string,
+  userId = '',
+  allowedSections: string[] = ['ALL'],
+): DocSealRecord {
   const allowedRoles = safeJsonParse<ProjectRoleCode[]>(r.allowed_roles_json, ['owner_admin']);
+  const allowedUserIds = safeJsonParse<string[]>(r.allowed_user_ids_json, []);
+  const sectionId = r.section_id ? String(r.section_id) : null;
   const isActive = Number(r.is_active ?? 1) === 1;
+  const roleOk = allowedRoles.includes(roleCode as ProjectRoleCode);
+  const userOk = allowedUserIds.length === 0 || (Boolean(userId) && allowedUserIds.includes(userId));
+  const secOk = !sectionId || allowedSections.includes('ALL') || allowedSections.includes(sectionId);
   return {
     id: String(r.id),
     projectId: String(r.project_id),
+    sectionId,
     name: String(r.name),
     ownerOrg: String(r.owner_org || ''),
     sealType: String(r.seal_type || '公章'),
     widthMm: Number(r.width_mm || 42),
     heightMm: Number(r.height_mm || 42),
     allowedRoles,
+    allowedUserIds,
+    hasPin: Boolean(String(r.pin_hash || '').trim()),
     requireConfirm: Number(r.require_confirm ?? 1) === 1,
     isActive,
-    canUse: isActive && (isSuperAdmin || allowedRoles.includes(roleCode as ProjectRoleCode)),
+    canUse: isActive && (isSuperAdmin || (roleOk && userOk && secOk)),
     createdBy: String(r.created_by || ''),
     createdAt: String(r.created_at || ''),
     updatedAt: String(r.updated_at || ''),
@@ -107,6 +147,12 @@ function rowToGeneration(r: Record<string, unknown>): DocGenerationRecord {
     fileName: String(r.file_name || ''),
     attachmentId: r.attachment_id ? String(r.attachment_id) : undefined,
     sealIds: safeJsonParse<string[]>(r.seal_ids_json, []),
+    placements: safeJsonParse<DocSealPlacement[]>(r.placements_json, []),
+    verifyCode: String(r.verify_code || ''),
+    status: (r.status === 'voided' ? 'voided' : 'issued'),
+    voidReason: String(r.void_reason || ''),
+    voidedBy: String(r.voided_by || ''),
+    voidedAt: String(r.voided_at || ''),
     snapshot: safeJsonParse<Record<string, unknown>>(r.snapshot_json, {}),
     renderedHtml: String(r.rendered_html || ''),
     fileSha256: String(r.file_sha256 || ''),
@@ -320,6 +366,7 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
     let format: DocTemplateFormat = 'html';
     let description = '';
     let htmlContent = '';
+    let tags: string[] = [];
     let fileName = '';
     let fileBuf: Buffer | null = null;
 
@@ -336,6 +383,9 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
           else if (part.fieldname === 'description') description = val;
           else if (part.fieldname === 'format' && val) format = val as DocTemplateFormat;
           else if (part.fieldname === 'htmlContent') htmlContent = String(part.value || '');
+          else if (part.fieldname === 'tags' && val) {
+            tags = val.startsWith('[') ? safeJsonParse<string[]>(val, []) : val.split(/[,，\s]+/).filter(Boolean);
+          }
         }
       }
       if (fileBuf && fileName) {
@@ -357,6 +407,7 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
       format = (String(body.format || 'html') as DocTemplateFormat) || 'html';
       description = String(body.description || '');
       htmlContent = String(body.htmlContent || '');
+      tags = Array.isArray(body.tags) ? body.tags.map(String).filter(Boolean) : [];
     }
 
     if (!name) name = fileName ? fileName.replace(/\.(docx|xlsx|html?)$/i, '') : '新建文档模板';
@@ -401,9 +452,9 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
     await ctx.db.run(
       `INSERT INTO doc_templates (
         id, project_id, name, category, biz_type, format, description, file_name,
-        storage_driver, storage_key, html_content, fields_schema_json, seal_slots_json,
+        storage_driver, storage_key, html_content, fields_schema_json, seal_slots_json, tags_json,
         version, is_active, created_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         projectId,
@@ -418,6 +469,7 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
         htmlContent,
         JSON.stringify(parsed.fields),
         JSON.stringify(parsed.sealSlots),
+        JSON.stringify(tags),
         1,
         1,
         auth.user.id,
@@ -437,6 +489,142 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
     });
 
     return { ok: true, data: rowToTemplate(created!) };
+  });
+
+  /** 3.5 AI/启发式智能解析文档模板（提取占位符、推荐业务字段映射、定义标签与分类） */
+  app.post('/api/v1/projects/:projectId/docs/templates/analyze', async (req, reply) => {
+    const { projectId } = req.params as { projectId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'notice', 'write');
+    if (!auth) return;
+
+    const loaded = await loadProjectWithSettings(ctx, projectId);
+    if (!loaded) return reply.code(404).send({ ok: false, code: 'NOT_FOUND', msg: '项目不存在' });
+
+    let fileName = '';
+    let textContent = '';
+    let fileBuf: Buffer | null = null;
+    if (req.isMultipart()) {
+      for await (const part of req.parts()) {
+        if (part.type === 'file') {
+          fileName = part.filename || '';
+          fileBuf = await part.toBuffer();
+        } else if (part.fieldname === 'textContent') {
+          textContent = String(part.value || '');
+        } else if (part.fieldname === 'fileName') {
+          fileName = String(part.value || '');
+        }
+      }
+    } else {
+      const b = (req.body || {}) as { fileName?: string; textContent?: string };
+      fileName = String(b.fileName || '');
+      textContent = String(b.textContent || '');
+    }
+
+    const baseName = fileName ? fileName.replace(/\.(docx|xlsx|html?|pdf|png|jpe?g|txt)$/i, '') : '智能分析模板';
+    const lower = fileName.toLowerCase();
+    let fields: DocFieldBinding[] = [];
+    let sealSlots: DocSealSlot[] = [];
+
+    try {
+      if (fileBuf && lower.endsWith('.docx')) {
+        const parsed = await parseDocxTemplate(fileBuf, loaded.settings);
+        fields = parsed.fields;
+        sealSlots = parsed.sealSlots;
+      } else if (fileBuf && lower.endsWith('.xlsx')) {
+        const parsed = await parseXlsxTemplate(fileBuf, loaded.settings);
+        fields = parsed.fields;
+        sealSlots = parsed.sealSlots;
+      } else if (textContent || (fileBuf && (lower.endsWith('.html') || lower.endsWith('.htm') || lower.endsWith('.txt')))) {
+        const raw = textContent || fileBuf!.toString('utf8');
+        const parsed = parseHtmlTemplate(raw, loaded.settings);
+        fields = parsed.fields;
+        sealSlots = parsed.sealSlots;
+      }
+    } catch {
+      // 解析异常继续走启发式建议
+    }
+
+    // 启发式分类、业务域与定义标签推荐
+    const sampleText = `${baseName} ${textContent.slice(0, 800)}`;
+    let category = '通用文书';
+    let bizType: DocBizType = 'general';
+    const tags = new Set<string>();
+    if (/结算|付款|产值|预付|核验/.test(sampleText)) {
+      category = '结算支付';
+      bizType = 'settlement';
+      tags.add('结算');
+      tags.add('财务核验');
+    } else if (/通知|整改|违约|监理/.test(sampleText)) {
+      category = '通知函件';
+      bizType = 'ledger';
+      tags.add('通知');
+      tags.add('履约监管');
+    } else if (/变更|签证|洽商/.test(sampleText)) {
+      category = '工程变更';
+      bizType = 'ledger';
+      tags.add('变更');
+      tags.add('造价');
+    } else if (/验收|交工|竣工|移交/.test(sampleText)) {
+      category = '验收归档';
+      bizType = 'unit';
+      tags.add('验收');
+    } else if (/合同|协议|标段/.test(sampleText)) {
+      category = '合同履约';
+      bizType = 'section';
+      tags.add('合同');
+    }
+    if (fields.length > 0) tags.add('含动态字段');
+    if (sealSlots.length > 0) tags.add('含签章位');
+
+    const aiCfg = await ctx.configCenter.getConfig('ai');
+    let mode: 'llm' | 'heuristic' = 'heuristic';
+    if (aiCfg.enabled && aiCfg.baseUrl && aiCfg.apiKey && sampleText.trim()) {
+      try {
+        const catalog = buildDocVariableCatalog(loaded.settings).map((v) => ({ path: v.path, label: v.label }));
+        const res = await fetch(`${aiCfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${aiCfg.apiKey}` },
+          body: JSON.stringify({
+            model: aiCfg.model,
+            temperature: 0.1,
+            messages: [
+              {
+                role: 'system',
+                content: `你是工程文档模板分析助手。请输出合法 JSON：{"suggestedName":"","category":"","bizType":"general|section|unit|ledger|settlement","tags":["标签1"]}。可用变量：${JSON.stringify(catalog.slice(0, 30))}`,
+              },
+              { role: 'user', content: `文件名：${fileName}\n正文节选：${sampleText.slice(0, 1500)}` },
+            ],
+          }),
+          signal: AbortSignal.timeout(Math.min(aiCfg.timeoutMs || 15000, 20000)),
+        });
+        if (res.ok) {
+          const j = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          const m = (j.choices?.[0]?.message?.content || '').match(/\{[\s\S]*\}/);
+          if (m) {
+            const p = JSON.parse(m[0]) as { category?: string; bizType?: DocBizType; tags?: string[] };
+            if (p.category) category = p.category;
+            if (p.bizType && ['general', 'section', 'unit', 'ledger', 'settlement'].includes(p.bizType)) bizType = p.bizType;
+            if (Array.isArray(p.tags)) p.tags.forEach((t) => t && tags.add(String(t)));
+            mode = 'llm';
+          }
+        }
+      } catch {
+        // AI 不可用自动保留启发式解析结果
+      }
+    }
+
+    return {
+      ok: true,
+      data: {
+        suggestedName: baseName,
+        category,
+        bizType,
+        tags: Array.from(tags).slice(0, 8),
+        fieldsSchema: fields,
+        sealSlots,
+        mode,
+      },
+    };
   });
 
   /** 4. 一键导入内置预设样板（notice_html / change_docx / settlement_xlsx / all） */
@@ -589,7 +777,7 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
     await ctx.db.run(
       `UPDATE doc_templates SET
         name = ?, category = ?, biz_type = ?, description = ?, html_content = ?,
-        fields_schema_json = ?, seal_slots_json = ?, is_active = ?, version = version + 1, updated_at = ?
+        fields_schema_json = ?, seal_slots_json = ?, tags_json = ?, is_active = ?, version = version + 1, updated_at = ?
        WHERE id = ? AND project_id = ?`,
       [
         body.name !== undefined ? String(body.name) : String(existing.name),
@@ -599,6 +787,7 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
         nextHtml,
         JSON.stringify(nextFields),
         JSON.stringify(nextSlots),
+        body.tags !== undefined ? JSON.stringify(body.tags) : String(existing.tags_json || '[]'),
         body.isActive !== undefined ? (body.isActive ? 1 : 0) : Number(existing.is_active ?? 1),
         now,
         templateId,
@@ -663,11 +852,11 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
     );
     return {
       ok: true,
-      data: rows.map((r) => rowToSeal(r, auth.user.isSuperAdmin, auth.access.roleCode)),
+      data: rows.map((r) => rowToSeal(r, auth.user.isSuperAdmin, auth.access.roleCode, auth.user.id, auth.access.sectionScopes)),
     };
   });
 
-  /** 9. 上传或注册电子章（PNG 透明图章，配置授权角色与默认尺寸） */
+  /** 9. 上传或注册电子章（PNG 透明图章，配置授权角色、用户白名单、归属标段与独立 PIN） */
   app.post('/api/v1/projects/:projectId/docs/seals', async (req, reply) => {
     const { projectId } = req.params as { projectId: string };
     const auth = await requireProjectModule(ctx, req, reply, projectId, 'notice', 'write');
@@ -676,9 +865,12 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
     let name = '';
     let ownerOrg = '';
     let sealType = '公章';
+    let sectionId: string | null = null;
     let widthMm = 42;
     let heightMm = 42;
     let allowedRoles: ProjectRoleCode[] = ['owner_admin', 'owner_staff'];
+    let allowedUserIds: string[] = [];
+    let pinRaw = '';
     let requireConfirm = true;
     let pngBuf: Buffer | null = null;
     let fileName = 'seal.png';
@@ -691,12 +883,17 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
         const val = String(part.value || '').trim();
         if (part.fieldname === 'name') name = val;
         else if (part.fieldname === 'ownerOrg') ownerOrg = val;
+        else if (part.fieldname === 'sectionId' && val) sectionId = val;
         else if (part.fieldname === 'sealType' && val) sealType = val;
         else if (part.fieldname === 'widthMm' && Number(val) > 0) widthMm = Number(val);
         else if (part.fieldname === 'heightMm' && Number(val) > 0) heightMm = Number(val);
         else if (part.fieldname === 'requireConfirm') requireConfirm = val !== 'false' && val !== '0';
         else if (part.fieldname === 'allowedRoles' && val) {
           allowedRoles = safeJsonParse<ProjectRoleCode[]>(val, allowedRoles);
+        } else if (part.fieldname === 'allowedUserIds' && val) {
+          allowedUserIds = safeJsonParse<string[]>(val, []);
+        } else if (part.fieldname === 'pin' && val) {
+          pinRaw = val;
         }
       }
     }
@@ -705,7 +902,6 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
     if (!pngBuf || pngBuf.length === 0) {
       return reply.code(400).send({ ok: false, code: 'VALIDATION', msg: '请上传 PNG 格式电子章图片' });
     }
-    // 校验 PNG 魔数 89 50 4E 47，保证 Word/Excel DrawingML 稳定嵌入
     const isPng = pngBuf.length >= 8 && pngBuf[0] === 0x89 && pngBuf[1] === 0x50 && pngBuf[2] === 0x4e && pngBuf[3] === 0x47;
     if (!isPng) {
       return reply.code(400).send({ ok: false, code: 'UNSUPPORTED_IMAGE', msg: '电子章必须为透明背景 PNG 图片文件' });
@@ -714,15 +910,17 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
     const stored = await ctx.storage.putObject(projectId, 'doc_seals', fileName, pngBuf, 'image/png');
     const id = crypto.randomUUID();
     const now = nowTimestamp();
+    const pinHash = pinRaw ? hashSealPin(pinRaw) : '';
 
     await ctx.db.run(
       `INSERT INTO doc_seals (
-        id, project_id, name, owner_org, seal_type, storage_driver, storage_key,
-        width_mm, height_mm, allowed_roles_json, require_confirm, is_active, created_by, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+        id, project_id, section_id, name, owner_org, seal_type, storage_driver, storage_key,
+        width_mm, height_mm, allowed_roles_json, allowed_user_ids_json, pin_hash, require_confirm, is_active, created_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
       [
         id,
         projectId,
+        sectionId,
         name,
         ownerOrg,
         sealType,
@@ -731,6 +929,8 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
         widthMm,
         heightMm,
         JSON.stringify(allowedRoles),
+        JSON.stringify(allowedUserIds),
+        pinHash,
         requireConfirm ? 1 : 0,
         auth.user.id,
         now,
@@ -745,13 +945,47 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
       action: 'DOC_SEAL_CREATE',
       resourceType: 'doc_seal',
       resourceId: id,
-      summary: `登记电子章「${name}」（授权角色：${allowedRoles.join(', ')}）`,
+      summary: `登记电子章「${name}」（授权角色：${allowedRoles.join(', ')}${pinHash ? '，已启用独立 PIN' : ''}）`,
     });
 
-    return { ok: true, data: rowToSeal(created!, auth.user.isSuperAdmin, auth.access.roleCode) };
+    return { ok: true, data: rowToSeal(created!, auth.user.isSuperAdmin, auth.access.roleCode, auth.user.id, auth.access.sectionScopes) };
   });
 
-  /** 10. 更新电子章授权角色、尺寸或启停状态 */
+  /** 9.5 电子章独立 PIN 口令验证并签发 10 分钟一次性授权令牌 */
+  app.post('/api/v1/projects/:projectId/docs/seals/:sealId/verify-pin', async (req, reply) => {
+    const { projectId, sealId } = req.params as { projectId: string; sealId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'notice', 'read');
+    if (!auth) return;
+
+    const sealRow = await ctx.db.queryOne<Record<string, unknown>>(
+      'SELECT * FROM doc_seals WHERE id = ? AND project_id = ?',
+      [sealId, projectId],
+    );
+    if (!sealRow) return reply.code(404).send({ ok: false, code: 'NOT_FOUND', msg: '电子章不存在' });
+    const seal = rowToSeal(sealRow, auth.user.isSuperAdmin, auth.access.roleCode, auth.user.id, auth.access.sectionScopes);
+    if (!seal.canUse) {
+      return reply.code(403).send({ ok: false, code: 'FORBIDDEN_SEAL', msg: `当前账号无权使用电子章「${seal.name}」` });
+    }
+    const pinHash = String(sealRow.pin_hash || '').trim();
+    if (!pinHash) {
+      return { ok: true, data: { sealGrantToken: '', expiresInSec: 600, pinRequired: false } };
+    }
+    const body = (req.body || {}) as { pin?: string };
+    const pin = String(body.pin || '');
+    if (!pin || !verifySealPinHash(pin, pinHash)) {
+      return reply.code(403).send({ ok: false, code: 'INVALID_SEAL_PIN', msg: '电子章用印口令错误' });
+    }
+    const token = `sgt_${crypto.randomBytes(16).toString('hex')}`;
+    SEAL_GRANT_TOKENS.set(token, {
+      userId: auth.user.id,
+      projectId,
+      sealId,
+      exp: Date.now() + 10 * 60 * 1000,
+    });
+    return { ok: true, data: { sealGrantToken: token, expiresInSec: 600, pinRequired: true } };
+  });
+
+  /** 10. 更新电子章授权角色、白名单、标段、PIN 口令或启停状态 */
   app.patch('/api/v1/projects/:projectId/docs/seals/:sealId', async (req, reply) => {
     const { projectId, sealId } = req.params as { projectId: string; sealId: string };
     const auth = await requireProjectModule(ctx, req, reply, projectId, 'notice', 'write');
@@ -765,18 +999,27 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
 
     const body = (req.body || {}) as Record<string, unknown>;
     const now = nowTimestamp();
+    const nextPinHash =
+      body.clearPin === true
+        ? ''
+        : typeof body.pin === 'string' && body.pin.trim()
+          ? hashSealPin(body.pin.trim())
+          : String(existing.pin_hash || '');
     await ctx.db.run(
       `UPDATE doc_seals SET
-        name = ?, owner_org = ?, seal_type = ?, width_mm = ?, height_mm = ?,
-        allowed_roles_json = ?, require_confirm = ?, is_active = ?, updated_at = ?
+        section_id = ?, name = ?, owner_org = ?, seal_type = ?, width_mm = ?, height_mm = ?,
+        allowed_roles_json = ?, allowed_user_ids_json = ?, pin_hash = ?, require_confirm = ?, is_active = ?, updated_at = ?
        WHERE id = ? AND project_id = ?`,
       [
+        body.sectionId !== undefined ? (body.sectionId ? String(body.sectionId) : null) : (existing.section_id ?? null),
         body.name !== undefined ? String(body.name) : String(existing.name),
         body.ownerOrg !== undefined ? String(body.ownerOrg) : String(existing.owner_org),
         body.sealType !== undefined ? String(body.sealType) : String(existing.seal_type),
         body.widthMm !== undefined ? Number(body.widthMm) : Number(existing.width_mm),
         body.heightMm !== undefined ? Number(body.heightMm) : Number(existing.height_mm),
         body.allowedRoles !== undefined ? JSON.stringify(body.allowedRoles) : String(existing.allowed_roles_json),
+        body.allowedUserIds !== undefined ? JSON.stringify(body.allowedUserIds) : String(existing.allowed_user_ids_json || '[]'),
+        nextPinHash,
         body.requireConfirm !== undefined ? (body.requireConfirm ? 1 : 0) : Number(existing.require_confirm ?? 1),
         body.isActive !== undefined ? (body.isActive ? 1 : 0) : Number(existing.is_active ?? 1),
         now,
@@ -786,7 +1029,7 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
     );
 
     const updated = await ctx.db.queryOne<Record<string, unknown>>('SELECT * FROM doc_seals WHERE id = ?', [sealId]);
-    return { ok: true, data: rowToSeal(updated!, auth.user.isSuperAdmin, auth.access.roleCode) };
+    return { ok: true, data: rowToSeal(updated!, auth.user.isSuperAdmin, auth.access.roleCode, auth.user.id, auth.access.sectionScopes) };
   });
 
   /** 11. 删除电子章 */
@@ -898,6 +1141,8 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
       values?: Record<string, unknown>;
       items?: Record<string, unknown>[];
       sealBindings?: Record<string, string>;
+      sealGrantTokens?: Record<string, string>;
+      placements?: DocSealPlacement[];
       archiveToAttachment?: boolean;
     };
 
@@ -938,10 +1183,17 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
       items: Array.isArray(body.items) ? body.items : assembled.loops.items || [],
     };
 
-    // 严格校验电子章授权并读取 PNG 字节
+    // 严格校验电子章授权（角色/白名单/标段 + 独立 PIN 授权令牌）并读取 PNG 字节
     const sealAssets: Record<string, SealRenderAsset> = {};
     const usedSealIds: string[] = [];
-    for (const [slotCode, sealId] of Object.entries(body.sealBindings || {})) {
+    const placementList = Array.isArray(body.placements) ? body.placements : [];
+    const bindingEntries = Object.entries(body.sealBindings || {}).filter(([, id]) => Boolean(id));
+    for (const p of placementList) {
+      if (p.sealId && !bindingEntries.some(([, id]) => id === p.sealId)) {
+        bindingEntries.push([`studio_${p.id || p.sealId}`, p.sealId]);
+      }
+    }
+    for (const [slotCode, sealId] of bindingEntries) {
       if (!sealId) continue;
       const sealRow = await ctx.db.queryOne<Record<string, unknown>>(
         'SELECT * FROM doc_seals WHERE id = ? AND project_id = ?',
@@ -950,9 +1202,16 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
       if (!sealRow) {
         return reply.code(404).send({ ok: false, code: 'SEAL_NOT_FOUND', msg: `槽位 ${slotCode} 绑定的电子章不存在` });
       }
-      const seal = rowToSeal(sealRow, auth.user.isSuperAdmin, auth.access.roleCode);
+      const seal = rowToSeal(sealRow, auth.user.isSuperAdmin, auth.access.roleCode, auth.user.id, auth.access.sectionScopes);
       if (!seal.canUse) {
-        return reply.code(403).send({ ok: false, code: 'FORBIDDEN_SEAL', msg: `当前角色无权加盖电子章「${seal.name}」` });
+        return reply.code(403).send({ ok: false, code: 'FORBIDDEN_SEAL', msg: `当前角色/账号无权加盖电子章「${seal.name}」` });
+      }
+      if (seal.hasPin) {
+        const grantTok = body.sealGrantTokens?.[seal.id] || '';
+        const grant = grantTok ? SEAL_GRANT_TOKENS.get(grantTok) : undefined;
+        if (!grant || grant.exp < Date.now() || grant.userId !== auth.user.id || grant.projectId !== projectId || grant.sealId !== seal.id) {
+          return reply.code(403).send({ ok: false, code: 'SEAL_PIN_REQUIRED', msg: `电子章「${seal.name}」已启用口令保护，请先验证 PIN 口令` });
+        }
       }
       const slotMeta = tpl.sealSlots.find((s) => s.code === slotCode);
       const png = await ctx.storage.getObject(sealRow.storage_driver as 'local' | 's3', String(sealRow.storage_key));
@@ -963,7 +1222,7 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
         widthMm: slotMeta?.widthMm || seal.widthMm || 42,
         heightMm: slotMeta?.heightMm || seal.heightMm || 42,
       };
-      usedSealIds.push(seal.id);
+      if (!usedSealIds.includes(seal.id)) usedSealIds.push(seal.id);
     }
 
     const docTitle = (body.title || assembled.defaultTitle || tpl.name).trim();
@@ -1023,12 +1282,13 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
       );
     }
 
+    const verifyCode = generateVerifyCode();
     await ctx.db.run(
       `INSERT INTO doc_generations (
         id, project_id, section_id, template_id, template_name, template_version, format,
         doc_no, title, biz_type, biz_id, file_name, storage_driver, storage_key,
-        attachment_id, seal_ids_json, snapshot_json, rendered_html, file_sha256, created_by, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        attachment_id, seal_ids_json, placements_json, verify_code, status, snapshot_json, rendered_html, file_sha256, created_by, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?, ?, ?, ?, ?)`,
       [
         genId,
         projectId,
@@ -1046,6 +1306,8 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
         stored.storageKey,
         attachmentId,
         JSON.stringify(usedSealIds),
+        JSON.stringify(placementList),
+        verifyCode,
         JSON.stringify({ values: renderValues, itemsCount: renderLoops.items.length }),
         renderedHtml,
         fileSha256,
@@ -1131,5 +1393,76 @@ export function registerDocumentRoutes(app: FastifyInstance, ctx: AppContext): v
       .header('Content-Type', mime)
       .header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(String(row.file_name))}`);
     return reply.send(buf);
+  });
+
+  /** 18. 通过防伪核验码查验签发真伪与作废状态 */
+  app.get('/api/v1/projects/:projectId/docs/verify/:code', async (req, reply) => {
+    const { projectId, code } = req.params as { projectId: string; code: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'notice', 'read');
+    if (!auth) return;
+
+    const cleanCode = String(code || '').trim().toUpperCase();
+    const row = await ctx.db.queryOne<Record<string, unknown>>(
+      'SELECT * FROM doc_generations WHERE project_id = ? AND verify_code = ?',
+      [projectId, cleanCode],
+    );
+    if (!row) {
+      return { ok: true, data: { valid: false, status: 'not_found', verifyCode: cleanCode } };
+    }
+    if (row.section_id && !ctx.rbac.isSectionAllowed(auth.access, String(row.section_id))) {
+      return reply.code(403).send({ ok: false, code: 'FORBIDDEN_SCOPE', msg: '无权核验非授权标段文档' });
+    }
+    const status = row.status === 'voided' ? 'voided' : 'issued';
+    return {
+      ok: true,
+      data: {
+        valid: status === 'issued',
+        status,
+        verifyCode: cleanCode,
+        title: String(row.title || ''),
+        docNo: String(row.doc_no || ''),
+        templateName: String(row.template_name || ''),
+        templateVersion: Number(row.template_version || 1),
+        format: String(row.format || 'html'),
+        sealCount: safeJsonParse<string[]>(row.seal_ids_json, []).length,
+        fileSha256: String(row.file_sha256 || ''),
+        createdAt: String(row.created_at || ''),
+        voidReason: String(row.void_reason || ''),
+        voidedAt: String(row.voided_at || ''),
+      },
+    };
+  });
+
+  /** 19. 作废已签发文档并记录审计留痕 */
+  app.patch('/api/v1/projects/:projectId/docs/generations/:genId/void', async (req, reply) => {
+    const { projectId, genId } = req.params as { projectId: string; genId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'notice', 'write');
+    if (!auth) return;
+
+    const row = await ctx.db.queryOne<Record<string, unknown>>(
+      'SELECT * FROM doc_generations WHERE id = ? AND project_id = ?',
+      [genId, projectId],
+    );
+    if (!row) return reply.code(404).send({ ok: false, code: 'NOT_FOUND', msg: '生成记录不存在' });
+    if (row.section_id && !ctx.rbac.isSectionAllowed(auth.access, String(row.section_id))) {
+      return reply.code(403).send({ ok: false, code: 'FORBIDDEN_SCOPE', msg: '无权作废非授权标段文档' });
+    }
+    const body = (req.body || {}) as { reason?: string };
+    const reason = String(body.reason || '经人工复核作废').trim();
+    const now = nowTimestamp();
+    await ctx.db.run(
+      `UPDATE doc_generations SET status = 'voided', void_reason = ?, voided_by = ?, voided_at = ? WHERE id = ? AND project_id = ?`,
+      [reason, auth.user.displayName || auth.user.id, now, genId, projectId],
+    );
+    await writeAuditLog(ctx.db, {
+      projectId,
+      userId: auth.user.id,
+      action: 'DOC_VOID',
+      resourceType: 'doc_generation',
+      resourceId: genId,
+      summary: `作废签发文档「${row.title}」（${row.verify_code || genId}）：${reason}`,
+    });
+    const updated = await ctx.db.queryOne<Record<string, unknown>>('SELECT * FROM doc_generations WHERE id = ?', [genId]);
+    return { ok: true, data: rowToGeneration(updated!) };
   });
 }

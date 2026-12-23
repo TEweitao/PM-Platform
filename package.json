@@ -1,6 +1,6 @@
 {
   "name": "pm-platform",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "通用型工程项目管理平台 (PM-Platform) — 零外部依赖开箱即用、支持多项目与标段隔离、动态工程清单字段、正交可编排总览看板与工程 AI 查数/登记助手",
   "workspaces": [
@@ -11,7 +11,7 @@
     "dev": "npm run dev:server",
     "dev:server": "npm --workspace=@pmp/server run dev",
     "dev:web": "npm --workspace=@pmp/web run dev",
-    "typecheck": "npm --workspace=@pmp/shared run typecheck && npm --workspace=@pmp/server run typecheck && npm --workspace=@pmp/web run typecheck",
+    "typecheck": "npm --workspace=@pmp/shared run build && npm --workspace=@pmp/server run typecheck && npm --workspace=@pmp/web run typecheck",
     "build": "npm --workspace=@pmp/shared run build && npm --workspace=@pmp/web run build && npm --workspace=@pmp/server run build",
     "test": "npm --workspace=@pmp/server run test",
     "demo:samples": "npx tsx tools/generate-demo-samples.ts",

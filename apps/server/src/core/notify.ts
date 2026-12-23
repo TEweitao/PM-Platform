@@ -4,6 +4,7 @@
  */
 
 import crypto from 'node:crypto';
+import type { ReminderSummary } from '@pmp/shared';
 import type { DbClient } from '../db/client.js';
 import { todayDate } from '../db/client.js';
 import type { ConfigCenterService } from './config-center.js';
@@ -16,9 +17,10 @@ export interface AlertItem {
   title: string;
   dueDate: string;
   sectionId?: string;
+  sectionCode?: string;
 }
 
-/** 聚合项目内即将到期与逾期事项（保函、许可、决议待办） */
+/** 聚合项目内即将到期与逾期事项（合同、保函、许可、决议待办、里程碑 5 大类） */
 export async function collectProjectAlerts(
   db: DbClient,
   projectId: string,
@@ -26,19 +28,40 @@ export async function collectProjectAlerts(
 ): Promise<AlertItem[]> {
   const today = todayDate();
   const in30Days = new Date(Date.now() + 30 * 86400 * 1000).toISOString().slice(0, 10);
-  const rows = await db.query<{
-    id: string;
-    section_id: string | null;
-    resource_type: string;
-    title: string;
-    status: string;
-    due_date: string;
-  }>(
-    `SELECT id, section_id, resource_type, title, status, due_date
-     FROM ledger_records
-     WHERE project_id = ? AND due_date <> '' AND status NOT IN ('已完成', '已注销', '已退还', '已废止')`,
-    [projectId],
-  );
+  const in7Days = new Date(Date.now() + 7 * 86400 * 1000).toISOString().slice(0, 10);
+
+  const [ledgerRows, milestoneRows] = await Promise.all([
+    db.query<{
+      id: string;
+      section_id: string | null;
+      section_code: string | null;
+      resource_type: string;
+      title: string;
+      status: string;
+      due_date: string;
+    }>(
+      `SELECT l.id, l.section_id, s.code AS section_code, l.resource_type, l.title, l.status, l.due_date
+       FROM ledger_records l
+       LEFT JOIN sections s ON s.id = l.section_id
+       WHERE l.project_id = ? AND l.due_date <> '' AND l.status NOT IN ('已完成', '已注销', '已退还', '已废止')`,
+      [projectId],
+    ),
+    db.query<{
+      id: string;
+      section_id: string;
+      section_code: string | null;
+      dimension: string;
+      target_percent: number;
+      planned_date: string;
+      status: string;
+    }>(
+      `SELECT m.id, m.section_id, s.code AS section_code, m.dimension, m.target_percent, m.planned_date, m.status
+       FROM milestones m
+       LEFT JOIN sections s ON s.id = m.section_id
+       WHERE m.project_id = ? AND m.planned_date <> '' AND m.status NOT IN ('已达成', '已完成')`,
+      [projectId],
+    ),
+  ]);
 
   const labelMap: Record<string, string> = {
     bonds: '履约保函',
@@ -48,7 +71,7 @@ export async function collectProjectAlerts(
   };
 
   const alerts: AlertItem[] = [];
-  for (const r of rows) {
+  for (const r of ledgerRows) {
     if (!allowedSections.includes('ALL') && (!r.section_id || !allowedSections.includes(r.section_id))) {
       continue;
     }
@@ -60,19 +83,85 @@ export async function collectProjectAlerts(
         title: r.title,
         dueDate: r.due_date,
         sectionId: r.section_id || undefined,
+        sectionCode: r.section_code || undefined,
       });
     } else if (r.due_date <= in30Days) {
       alerts.push({
         id: r.id,
-        level: r.due_date <= new Date(Date.now() + 7 * 86400 * 1000).toISOString().slice(0, 10) ? 'urgent' : 'watch',
+        level: r.due_date <= in7Days ? 'urgent' : 'watch',
         category: labelMap[r.resource_type] || r.resource_type,
         title: r.title,
         dueDate: r.due_date,
         sectionId: r.section_id || undefined,
+        sectionCode: r.section_code || undefined,
       });
     }
   }
+
+  for (const m of milestoneRows) {
+    if (!allowedSections.includes('ALL') && !allowedSections.includes(m.section_id)) continue;
+    const title = `${m.section_code || ''} ${m.dimension === 'amount' ? '产值' : '单元'}里程碑 ${m.target_percent}%`.trim();
+    if (m.planned_date < today) {
+      alerts.push({
+        id: m.id,
+        level: 'overdue',
+        category: '里程碑',
+        title,
+        dueDate: m.planned_date,
+        sectionId: m.section_id,
+        sectionCode: m.section_code || undefined,
+      });
+    } else if (m.planned_date <= in30Days) {
+      alerts.push({
+        id: m.id,
+        level: m.planned_date <= in7Days ? 'urgent' : 'watch',
+        category: '里程碑',
+        title,
+        dueDate: m.planned_date,
+        sectionId: m.section_id,
+        sectionCode: m.section_code || undefined,
+      });
+    }
+  }
+
   return alerts.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+}
+
+/** 生成结构化到期预警统计摘要 */
+export async function summarizeProjectAlerts(
+  db: DbClient,
+  projectId: string,
+  allowedSections: string[],
+): Promise<ReminderSummary> {
+  const items = await collectProjectAlerts(db, projectId, allowedSections);
+  return {
+    total: items.length,
+    overdue: items.filter((x) => x.level === 'overdue').length,
+    urgent: items.filter((x) => x.level === 'urgent').length,
+    watch: items.filter((x) => x.level === 'watch').length,
+    items,
+  };
+}
+
+/** 将预警摘要格式化为通用 Markdown 通知正文 */
+export function formatAlertsMarkdown(projectName: string, summary: ReminderSummary): string {
+  const lines: string[] = [
+    `【${projectName}】到期与逾期提醒（共 ${summary.total} 项）`,
+    `逾期：${summary.overdue} 项 ｜ 紧急(7天内)：${summary.urgent} 项 ｜ 关注(30天内)：${summary.watch} 项`,
+    '',
+  ];
+  if (summary.items.length === 0) {
+    lines.push('当前无临期或逾期事项。');
+  } else {
+    const levelLabel: Record<string, string> = { overdue: '逾期', urgent: '紧急', watch: '关注' };
+    for (const it of summary.items.slice(0, 20)) {
+      lines.push(`- [${levelLabel[it.level] || it.level}][${it.category}] ${it.title}（期限：${it.dueDate}）`);
+    }
+    if (summary.items.length > 20) {
+      lines.push(`- ... 另有 ${summary.items.length - 20} 项请在平台查看`);
+    }
+  }
+  return lines.join('\n');
 }
 
 /** 推送消息至已启用的全部外部通知渠道 */

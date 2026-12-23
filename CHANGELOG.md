@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-23
+
+上线文档签章中心 2.0、统一 5 大类到期提醒、内置定时任务调度中心与项目日报/卡点追踪闭环，并全面接入 AI 会话助手新工具链。
+
+### Added
+- **文档模板与电子签章中心 2.0**：
+  - 模板支持定义标签（`tags`）检索及 `/docs/templates/analyze` 智能解析（自动识别分类、适用业务域与标签，支持 AI 与本地启发式双模式）；
+  - 电子章升级支持归属标段、授权用户白名单及独立用印 PIN 口令（`scrypt` 哈希 + `timingSafeEqual` 校验 + 10 分钟绑定令牌 `sealGrantToken`）；
+  - 新增全屏三栏**可视化预览与电子盖章工坊**（`DocSealStudio.vue`）：多章自由拖拽、物理 mm 缩放、微旋与 `multiply` 正片叠底，基于 `pdf-lib` 导出真实盖章 PDF 与**多页右侧骑缝章自动切片**；
+  - 签发台账新增唯一防伪核验码（`VER-YYYYMMDD-XXXXXX`）、在线防伪查验弹窗（`/docs/verify/:code`）及签发作废留痕（`/void`）。
+- **统一到期提醒引擎**（`GET /reminders`、`POST /reminders/push`）：
+  - 在原有合同、保函、许可、决议待办基础上纳入延期/临期里程碑（5 大类统一聚合），支持标段隔离与总览页一键推送。
+- **项目日报简讯与通用作业单元卡点中心**（`/p/:projectId/daily`）：
+  - 新增 `daily_reports` 与 `unit_issues` 数据表，支持标段每日速报（幂等覆盖）、未报标段识别、单元问题卡点登记与闭环处置，实时拼装通用五段式项目日报简讯（一键复制与推送）。
+- **内置定时任务调度中心**（`apps/server/src/modules/scheduler.ts`）：
+  - 新增 `scheduled_tasks` 与 `scheduled_task_logs` 表，原生 Node 心跳驱动（按北京时间 `daily`/`workdays`/`weekly`/`monthly`/`once` 周期幂等防重）；
+  - 支持到期提醒、日报简讯、未报标段催报及经安全护栏预检的无头只读 AI 巡检指令 4 类任务，严格区分个人任务与管理员广播任务。
+- **AI 助手 2.0 工具链扩展**：
+  - 新增只读 Tool：`list_doc_templates`、`query_daily_brief`、`query_scheduled_tasks`；新增两段式草稿 Tool：`document_draft`（直达可视化盖章工坊）、`daily_report`、`unit_issue`、`scheduled_task`。
+
+### Fixed
+- **CI 空白检出类型检查失败修复**：将根 `package.json` 的 `typecheck` 调整为先执行 `@pmp/shared` 构建生成 `dist/index.d.ts` 再校验 `server` 与 `web`，并调整 `.github/workflows/ci.yml` 顺序为 `build` → `typecheck` → `test`。
+
 ## [v0.2.0] - 2026-12-23
 
 正式收口自定义文档模板与电子签章 v1，并合入安全护栏 2.0、现场照片工程水印中心、月度结算逐项核验引擎、高频工程量/台账/变更测算能力与移动端专属首屏驾驶舱（PWA）。

@@ -30,9 +30,11 @@ import {
 import type { AppContext } from '../core/context.js';
 import { writeAuditLog } from '../core/context.js';
 import { collectProjectAlerts } from '../core/notify.js';
+import { inspectPromptSecurity } from '../core/ai-guard.js';
 import { nowTimestamp, todayDate } from '../db/client.js';
 import { syncMilestonesInternal } from './milestones.js';
 import { computeSectionPrepayMap } from './settlement.js';
+import { buildDailyBriefPreview } from './daily-schedule.js';
 
 /** 幂等提交缓存（clientRequestId -> 已提交结果与过期时间戳） */
 const COMMIT_IDEMPOTENT_CACHE = new Map<
@@ -77,6 +79,12 @@ export function resolveAvailableCapabilities(
       allowedReads.push(t);
     } else if (t === 'query_health' && perms.admin?.read && isAllScope) {
       allowedReads.push(t);
+    } else if (t === 'list_doc_templates' && perms.notice?.read) {
+      allowedReads.push(t);
+    } else if (t === 'query_daily_brief' && (perms.dashboard?.read || perms.progress?.read)) {
+      allowedReads.push(t);
+    } else if (t === 'query_scheduled_tasks' && perms.dashboard?.read) {
+      allowedReads.push(t);
     }
   }
 
@@ -95,6 +103,14 @@ export function resolveAvailableCapabilities(
     } else if (w === 'unit_progress' && perms.progress?.write) {
       allowedWrites.push(w);
     } else if (w === 'dashboard_widget' && agentCfg.dashboardAgentEnabled && perms.dashboard?.write) {
+      allowedWrites.push(w);
+    } else if (w === 'document_draft' && perms.notice?.read) {
+      allowedWrites.push(w);
+    } else if (w === 'daily_report' && perms.progress?.write) {
+      allowedWrites.push(w);
+    } else if (w === 'unit_issue' && perms.progress?.write) {
+      allowedWrites.push(w);
+    } else if (w === 'scheduled_task' && perms.dashboard?.read) {
       allowedWrites.push(w);
     }
   }
@@ -313,6 +329,129 @@ export function buildOpenAiTools(readTools: AgentReadToolKey[], writableKinds: A
             prompt: { type: 'string', description: '对要生成看板卡片的数据口径、分组和图形表达的完整描述' },
           },
           required: ['prompt'],
+        },
+      },
+    });
+  }
+
+  if (readTools.includes('list_doc_templates')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'list_doc_templates',
+        description: '检索本项目已发布的文档模板库（支持按关键词或标签过滤）',
+        parameters: {
+          type: 'object',
+          properties: { keyword: { type: 'string', description: '模板名称、分类或标签关键字' } },
+        },
+      },
+    });
+  }
+
+  if (readTools.includes('query_daily_brief')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'query_daily_brief',
+        description: '查询指定日期的五段式项目日报简讯、未报标段及未闭环问题卡点',
+        parameters: {
+          type: 'object',
+          properties: { date: { type: 'string', description: '日期 YYYY-MM-DD（默认今日）' } },
+        },
+      },
+    });
+  }
+
+  if (readTools.includes('query_scheduled_tasks')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'query_scheduled_tasks',
+        description: '查看本项目已创建的周期提醒、日报汇总与巡检定时任务',
+        parameters: { type: 'object', properties: {} },
+      },
+    });
+  }
+
+  if (writableKinds.includes('document_draft')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'draft_document',
+        description: '匹配文档模板并生成起草卡片，确认后一键跳转可视化盖章工坊',
+        parameters: {
+          type: 'object',
+          properties: {
+            templateKeyword: { type: 'string', description: '模板名称/标签关键词' },
+            title: { type: 'string', description: '建议输出标题' },
+            sectionCode: { type: 'string', description: '关联标段编码（可选）' },
+          },
+        },
+      },
+    });
+  }
+
+  if (writableKinds.includes('daily_report')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'draft_daily_report',
+        description: '起草标段每日速报卡片（确认后写入 daily_reports）',
+        parameters: {
+          type: 'object',
+          properties: {
+            sectionCode: { type: 'string', description: '标段编码' },
+            reportDate: { type: 'string', description: '日期 YYYY-MM-DD' },
+            progressSummary: { type: 'string', description: '今日进展摘要' },
+            nextPlan: { type: 'string', description: '后续计划' },
+            issueNote: { type: 'string', description: '问题说明' },
+            weatherNote: { type: 'string', description: '天气备注' },
+          },
+          required: ['progressSummary'],
+        },
+      },
+    });
+  }
+
+  if (writableKinds.includes('unit_issue')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'draft_unit_issue',
+        description: '起草作业单元问题卡点卡片（确认后写入 unit_issues）',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: '卡点标题' },
+            workUnitCode: { type: 'string', description: '关联作业单元编码' },
+            sectionCode: { type: 'string', description: '所属标段编码' },
+            category: { type: 'string', description: '问题类别' },
+            severity: { type: 'string', enum: ['低', '中', '高', '紧急'] },
+            description: { type: 'string', description: '问题描述' },
+            ownerParty: { type: 'string', description: '责任推进方' },
+          },
+          required: ['title'],
+        },
+      },
+    });
+  }
+
+  if (writableKinds.includes('scheduled_task')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'draft_scheduled_task',
+        description: '起草定时任务卡片（确认后写入 scheduled_tasks）',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: '任务名称' },
+            taskType: { type: 'string', enum: ['due_reminder', 'daily_brief', 'daily_chase', 'agent_prompt'] },
+            scheduleKind: { type: 'string', enum: ['daily', 'workdays', 'weekly', 'monthly', 'once'] },
+            runTime: { type: 'string', description: '执行时间 HH:mm' },
+            prompt: { type: 'string', description: '当 taskType=agent_prompt 时的只读指令' },
+          },
+          required: ['name'],
         },
       },
     });
@@ -708,6 +847,157 @@ export async function executeToolCall(
     };
   }
 
+  if (toolName === 'list_doc_templates') {
+    const kw = String(args.keyword || '').trim().toLowerCase();
+    const rows = await ctx.db.query<Record<string, unknown>>(
+      'SELECT id, name, category, biz_type, format, tags_json, version, is_active FROM doc_templates WHERE project_id = ? AND is_active = 1 ORDER BY updated_at DESC',
+      [projectId],
+    );
+    const items = rows
+      .filter((r) => !kw || `${r.name} ${r.category} ${r.tags_json} ${r.format}`.toLowerCase().includes(kw))
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        category: r.category,
+        bizType: r.biz_type,
+        format: r.format,
+        tags: JSON.parse(String(r.tags_json || '[]')),
+        version: r.version,
+      }));
+    return {
+      label: '检索文档模板',
+      summary: `命中 ${items.length} 个模板`,
+      resultForLlm: { total: items.length, templates: items },
+    };
+  }
+
+  if (toolName === 'query_daily_brief') {
+    const preview = await buildDailyBriefPreview(ctx, projectId, access.sectionScopes, String(args.date || ''));
+    return {
+      label: '查询项目日报与卡点',
+      summary: `完工 ${preview.stats.completedUnits}/${preview.stats.totalUnits}，未闭环卡点 ${preview.stats.openIssues}`,
+      resultForLlm: {
+        date: preview.date,
+        stats: preview.stats,
+        missingSections: preview.missingSections.map((m) => `${m.code} ${m.name}`),
+        openIssues: preview.openIssues.slice(0, 10),
+        markdownText: preview.markdownText,
+      },
+    };
+  }
+
+  if (toolName === 'query_scheduled_tasks') {
+    const rows = await ctx.db.query<Record<string, unknown>>(
+      'SELECT id, name, task_type, schedule_kind, run_time, recipient_mode, enabled, last_status, last_summary FROM scheduled_tasks WHERE project_id = ? ORDER BY created_at DESC LIMIT 20',
+      [projectId],
+    );
+    return {
+      label: '查询定时任务',
+      summary: `共 ${rows.length} 条任务`,
+      resultForLlm: { total: rows.length, tasks: rows },
+    };
+  }
+
+  if (toolName === 'draft_document') {
+    const kw = String(args.templateKeyword || '').trim().toLowerCase();
+    const rows = await ctx.db.query<{ id: string; name: string; format: string; biz_type: string; tags_json: string }>(
+      'SELECT id, name, format, biz_type, tags_json FROM doc_templates WHERE project_id = ? AND is_active = 1 ORDER BY updated_at DESC',
+      [projectId],
+    );
+    const hit = rows.find((r) => !kw || `${r.name} ${r.tags_json} ${r.format}`.toLowerCase().includes(kw)) || rows[0];
+    const draft: AiDraftCard = {
+      draftId: makeDraftId(args.replaceDraftId ? String(args.replaceDraftId) : undefined),
+      clientRequestId: makeClientRequestId(),
+      kind: 'document_draft',
+      title: `起草文档：${String(args.title || hit?.name || '工程文档')}`,
+      data: {
+        templateId: hit?.id || '',
+        templateName: hit?.name || '未找到启用模板（请先前往文档中心导入）',
+        title: String(args.title || hit?.name || '工程文档'),
+        sectionCode: String(args.sectionCode || ''),
+      },
+      status: 'pending',
+    };
+    return {
+      label: '起草文档跳转卡片',
+      summary: hit ? `已匹配模板「${hit.name}」` : '暂未找到启用模板',
+      draft,
+      resultForLlm: { matchedTemplate: hit?.name || null, draftId: draft.draftId },
+    };
+  }
+
+  if (toolName === 'draft_daily_report') {
+    const draft: AiDraftCard = {
+      draftId: makeDraftId(args.replaceDraftId ? String(args.replaceDraftId) : undefined),
+      clientRequestId: makeClientRequestId(),
+      kind: 'daily_report',
+      title: '标段每日速报草稿',
+      data: {
+        sectionCode: String(args.sectionCode || ''),
+        reportDate: String(args.reportDate || todayDate()),
+        progressSummary: String(args.progressSummary || ''),
+        nextPlan: String(args.nextPlan || ''),
+        issueNote: String(args.issueNote || ''),
+        weatherNote: String(args.weatherNote || ''),
+      },
+      status: 'pending',
+    };
+    return {
+      label: '起草每日速报',
+      summary: `已生成 ${draft.data.reportDate} 速报草稿`,
+      draft,
+      resultForLlm: { draftId: draft.draftId },
+    };
+  }
+
+  if (toolName === 'draft_unit_issue') {
+    const draft: AiDraftCard = {
+      draftId: makeDraftId(args.replaceDraftId ? String(args.replaceDraftId) : undefined),
+      clientRequestId: makeClientRequestId(),
+      kind: 'unit_issue',
+      title: `卡点登记：${String(args.title || '现场协调问题')}`,
+      data: {
+        title: String(args.title || ''),
+        workUnitCode: String(args.workUnitCode || ''),
+        sectionCode: String(args.sectionCode || ''),
+        category: String(args.category || '现场协调'),
+        severity: String(args.severity || '中'),
+        description: String(args.description || ''),
+        ownerParty: String(args.ownerParty || ''),
+      },
+      status: 'pending',
+    };
+    return {
+      label: '起草单元卡点',
+      summary: `已生成卡点草稿「${draft.data.title}」`,
+      draft,
+      resultForLlm: { draftId: draft.draftId },
+    };
+  }
+
+  if (toolName === 'draft_scheduled_task') {
+    const draft: AiDraftCard = {
+      draftId: makeDraftId(args.replaceDraftId ? String(args.replaceDraftId) : undefined),
+      clientRequestId: makeClientRequestId(),
+      kind: 'scheduled_task',
+      title: `定时任务：${String(args.name || '项目提醒任务')}`,
+      data: {
+        name: String(args.name || '每日项目简讯提醒'),
+        taskType: String(args.taskType || 'daily_brief'),
+        scheduleKind: String(args.scheduleKind || 'daily'),
+        runTime: String(args.runTime || '08:30'),
+        prompt: String(args.prompt || ''),
+      },
+      status: 'pending',
+    };
+    return {
+      label: '起草定时任务',
+      summary: `已生成定时任务草稿「${draft.data.name}」`,
+      draft,
+      resultForLlm: { draftId: draft.draftId },
+    };
+  }
+
   return {
     label: toolName,
     summary: '未知工具',
@@ -926,6 +1216,117 @@ export async function commitAiDraft(
     createdIds.push(widget.id);
     summary = `已将卡片「${widget.title}」追加到项目默认总览驾驶舱`;
     jumpUrl = `/p/${projectId}/dashboard`;
+  } else if (input.kind === 'document_draft') {
+    const d = input.data;
+    const tplId = String(d.templateId || '');
+    const title = String(d.title || '工程文档');
+    createdIds.push(tplId || 'doc');
+    summary = `已准备文档「${title}」，可点击跳转进入文档中心可视化盖章工坊`;
+    jumpUrl = `/p/${projectId}/docs?templateId=${encodeURIComponent(tplId)}&title=${encodeURIComponent(title)}`;
+  } else if (input.kind === 'daily_report') {
+    const d = input.data;
+    const secId = await resolveSectionId(d.sectionCode);
+    const reportDate = /^\d{4}-\d{2}-\d{2}$/.test(String(d.reportDate || '')) ? String(d.reportDate) : todayDate();
+    const progressSummary = String(d.progressSummary || '').trim();
+    if (!progressSummary) throw new Error('400:每日速报进展内容不能为空');
+    const existing = await ctx.db.queryOne<{ id: string }>(
+      secId
+        ? 'SELECT id FROM daily_reports WHERE project_id = ? AND section_id = ? AND report_date = ?'
+        : 'SELECT id FROM daily_reports WHERE project_id = ? AND section_id IS NULL AND report_date = ?',
+      secId ? [projectId, secId, reportDate] : [projectId, reportDate],
+    );
+    const rid = existing?.id || crypto.randomUUID();
+    if (existing) {
+      await ctx.db.run(
+        'UPDATE daily_reports SET progress_summary = ?, next_plan = ?, issue_note = ?, weather_note = ?, updated_at = ? WHERE id = ?',
+        [progressSummary, String(d.nextPlan || ''), String(d.issueNote || ''), String(d.weatherNote || ''), now, rid],
+      );
+    } else {
+      await ctx.db.run(
+        `INSERT INTO daily_reports (id, project_id, section_id, report_date, progress_summary, next_plan, issue_note, weather_note, metrics_json, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?)`,
+        [rid, projectId, secId, reportDate, progressSummary, String(d.nextPlan || ''), String(d.issueNote || ''), String(d.weatherNote || ''), user.id, now, now],
+      );
+    }
+    createdIds.push(rid);
+    summary = `已落库 ${reportDate} 每日速报`;
+    jumpUrl = `/p/${projectId}/daily`;
+  } else if (input.kind === 'unit_issue') {
+    const d = input.data;
+    let secId = await resolveSectionId(d.sectionCode);
+    let unitId: string | null = null;
+    let unitCode = String(d.workUnitCode || '').trim();
+    let unitName = '';
+    if (unitCode) {
+      const unit = await ctx.db.queryOne<{ id: string; code: string; name: string; section_id: string | null }>(
+        'SELECT id, code, name, section_id FROM work_units WHERE project_id = ? AND code = ?',
+        [projectId, unitCode],
+      );
+      if (unit) {
+        if (!ctx.rbac.isSectionAllowed(access, unit.section_id)) {
+          throw new Error(`403:无权登记非授权标段单元 [${unitCode}] 的卡点`);
+        }
+        unitId = unit.id;
+        unitCode = unit.code;
+        unitName = unit.name;
+        if (!secId) secId = unit.section_id;
+      }
+    }
+    const iid = crypto.randomUUID();
+    await ctx.db.run(
+      `INSERT INTO unit_issues (id, project_id, section_id, work_unit_id, work_unit_code, work_unit_name, category, severity, title, description, owner_party, status, resolution, reported_by, closed_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '待处理', '', ?, '', ?, ?)`,
+      [
+        iid,
+        projectId,
+        secId,
+        unitId,
+        unitCode,
+        unitName,
+        String(d.category || '现场协调'),
+        String(d.severity || '中'),
+        String(d.title || '现场协调卡点'),
+        String(d.description || ''),
+        String(d.ownerParty || ''),
+        user.displayName || user.id,
+        now,
+        now,
+      ],
+    );
+    createdIds.push(iid);
+    summary = `已登记单元卡点：${String(d.title || '')}`;
+    jumpUrl = `/p/${projectId}/daily`;
+  } else if (input.kind === 'scheduled_task') {
+    const d = input.data;
+    const taskType = String(d.taskType || 'daily_brief');
+    const prompt = String(d.prompt || '').trim();
+    if (taskType === 'agent_prompt') {
+      const guard = inspectPromptSecurity(prompt);
+      if (!guard.allowed) throw new Error(`400:${guard.reason}`);
+    }
+    const tid = crypto.randomUUID();
+    await ctx.db.run(
+      `INSERT INTO scheduled_tasks (id, project_id, name, task_type, schedule_kind, run_time, weekdays_json, day_of_month, run_date, recipient_mode, recipient_roles_json, prompt, enabled, owner_user_id, owner_name, owner_role, owner_scopes_json, last_run_slot, last_run_at, last_status, last_summary, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, '[]', 1, '', 'self', '[]', ?, 1, ?, ?, ?, ?, '', '', '', '', ?, ?)`,
+      [
+        tid,
+        projectId,
+        String(d.name || '个人定时提醒'),
+        taskType,
+        String(d.scheduleKind || 'daily'),
+        /^\d{2}:\d{2}$/.test(String(d.runTime || '')) ? String(d.runTime) : '08:30',
+        prompt,
+        user.id,
+        user.displayName,
+        access.roleCode,
+        JSON.stringify(access.sectionScopes),
+        now,
+        now,
+      ],
+    );
+    createdIds.push(tid);
+    summary = `已创建个人定时任务：${String(d.name || '')}`;
+    jumpUrl = `/p/${projectId}/daily`;
   }
 
   await writeAuditLog(ctx.db, {

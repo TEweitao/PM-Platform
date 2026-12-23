@@ -274,15 +274,22 @@ export const AGENT_READ_TOOLS: Array<{ key: AgentReadToolKey; label: string; des
   { key: 'query_ledger', label: '9 类业务台账与工程变更查询', desc: '检索合同、变更、保函、许可、会议、待办与监理记录' },
   { key: 'query_settlement', label: '月度结算与预付款周转查询', desc: '查询已入账月结台账、预付款余额与待结算产值预估' },
   { key: 'query_health', label: '跨表数据健康体检', desc: '查看 100 分制健康评分与勾稽异常（仅全标段管理员）' },
+  { key: 'list_doc_templates', label: '文档模板库检索', desc: '检索本项目已发布的 Word/Excel/HTML 文档模板与标签' },
+  { key: 'query_daily_brief', label: '项目日报与卡点查询', desc: '汇总指定日期五段式日报、未报标段与未闭环问题卡点' },
+  { key: 'query_scheduled_tasks', label: '定时任务查询', desc: '查看当前用户可见的周期提醒与日报推送任务' },
 ];
 
-/** 5 类两段式可起草登记类型元数据 */
+/** 可起草登记类型元数据 */
 export const AGENT_WRITABLE_KINDS: Array<{ key: AiDraftKind; label: string; desc: string }> = [
   { key: 'meeting_bundle', label: '会议纪要 + 决议待办拆解', desc: '一次拆解会议主记录与多条决议待办草稿' },
   { key: 'supervision', label: '监理 / 违约工作记录', desc: '起草巡视、旁站、监理通知或引用条款的违约记录' },
   { key: 'change_request', label: '工程变更申请', desc: '起草变更申请及估算增减额进入待审批流程' },
   { key: 'unit_progress', label: '作业单元阶段推进', desc: '支持模糊名称消歧后单向推进施工阶段' },
   { key: 'dashboard_widget', label: '总览自定义看板卡片', desc: '对话生成新卡片并确认追加到总览驾驶舱' },
+  { key: 'document_draft', label: '文档起草与直达签章工坊', desc: '匹配模板并预填业务字段，一键跳转可视化盖章工坊' },
+  { key: 'daily_report', label: '标段每日速报登记', desc: '起草当日进展、后续计划、卡点与天气备注' },
+  { key: 'unit_issue', label: '作业单元卡点登记', desc: '支持单元消歧并登记现场阻工或待协调卡点' },
+  { key: 'scheduled_task', label: '定时任务创建', desc: '起草周期提醒、日报汇总或无头只读 AI 巡检任务' },
 ];
 
 /** 创建项目默认 Agent 业务配置 */
@@ -298,8 +305,21 @@ export function createDefaultProjectAgentConfig(): ProjectAgentConfig {
       'query_ledger',
       'query_settlement',
       'query_health',
+      'list_doc_templates',
+      'query_daily_brief',
+      'query_scheduled_tasks',
     ],
-    writableKinds: ['meeting_bundle', 'supervision', 'change_request', 'unit_progress', 'dashboard_widget'],
+    writableKinds: [
+      'meeting_bundle',
+      'supervision',
+      'change_request',
+      'unit_progress',
+      'dashboard_widget',
+      'document_draft',
+      'daily_report',
+      'unit_issue',
+      'scheduled_task',
+    ],
     projectPromptHint: '',
     quickPrompts: [
       '目前项目整体完工率是多少？有哪些临期或逾期预警？',
