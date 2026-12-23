@@ -12,12 +12,14 @@ import type {
   PhotoWatermarkConfig,
   PhotoWatermarkFields,
   ProjectAgentConfig,
+  ProjectPlanningConfig,
   ProjectRoleCode,
   ProjectSettings,
   WatermarkIconId,
   WatermarkPosition,
   WatermarkSize,
   WatermarkStyleId,
+  WeatherPluginConfig,
 } from './types.js';
 
 /** 默认作业单元通用自定义字段示例（新建项目可自由增删改） */
@@ -92,6 +94,39 @@ export function createDefaultProjectSettings(): ProjectSettings {
     enabledModules: ['dashboard', 'boq', 'ledger', 'milestones', 'progress', 'settlement', 'notice', 'admin'],
     agent: createDefaultProjectAgentConfig(),
     watermark: createDefaultPhotoWatermarkConfig(),
+    weather: createDefaultWeatherConfig(),
+    planning: createDefaultPlanningConfig(),
+  };
+}
+
+/** 创建默认插件化天气配置（默认关闭，零外部请求） */
+export function createDefaultWeatherConfig(): WeatherPluginConfig {
+  return {
+    enabled: false,
+    provider: 'open_meteo',
+    latitude: 0,
+    longitude: 0,
+    cityLabel: '',
+    rainThresholdMm: 10,
+    forecastDays: 7,
+  };
+}
+
+/** 创建默认通用施工规划配置（纯通用工程维度，零行业硬编码） */
+export function createDefaultPlanningConfig(): ProjectPlanningConfig {
+  return {
+    difficultyFactors: [
+      { key: 'amount', label: '估算造价权重', fieldKey: 'estimatedAmount', weight: 60, mode: 'numeric' },
+      { key: 'drawings', label: '图纸份数权重', fieldKey: 'drawingCount', weight: 40, mode: 'numeric' },
+    ],
+    defaultProcess: {
+      crewCount: 2,
+      avgDaysPerUnit: 12,
+      efficiencyFactor: 1.0,
+      permitFreezeDays: 15,
+      weatherDelayEnabled: false,
+      startDate: '',
+    },
   };
 }
 

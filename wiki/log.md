@@ -1,5 +1,11 @@
 # PM-Platform 开发与知识演进日志 (Append-Only)
 
+## [2026-12-23] release | 发布 v0.5.0（通用施工规划引擎、序时进度曲线、天气插件与外部同步收官）
+- 扩展 `@pmp/shared`：新增 `schedule_curve` 第 10 类看板组件、`external_sync` 定时任务类型及施工规划/天气/外部同步共享类型与默认配置。
+- 数据库升级至 40 张表（新增 `plan_batches`、`plan_items`、`external_sync_connectors`、`external_sync_logs`）并增量补齐 `external_apps.pass_context` 与 `work_units.lng/lat`。
+- 新增后端 `weather.ts`、`planning.ts`、`external-sync.ts`，联动 `dashboard.ts`、`system.ts`、`scheduler.ts` 与前端 `PlanningView.vue`、`DashboardWidgetRenderer.vue`、`WidgetBuilderModal.vue`、`ProjectAdminView.vue`、`SystemAdminView.vue`、`AppShell.vue`。
+- 新增 Vitest 测试 25–28，全量纯净 CI 模拟（typecheck / build / 28 tests）全部通过（28/28 PASS）。
+
 ## [2026-12-04] ingest | 需求对齐、解耦基线确定与仓库初始化
 - 归档原始需求与全部访谈确认结论至 `raw/requirements.md`。
 - 建立 `wiki/SCHEMA.md`、`wiki/index.md` 及首篇架构专题 `topics/architecture.md`。

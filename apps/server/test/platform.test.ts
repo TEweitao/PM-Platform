@@ -1809,4 +1809,317 @@ describe('PM-Platform 核心闭环集成测试', () => {
     expect(commitFb.statusCode).toBe(200);
     expect(commitFb.json().data.summary).toContain('FB-');
   });
+
+  it('25. 通用施工规划引擎：难度评分、滚动/基准排期、许可解冻、效率反推、分类看板与序时进度曲线', async () => {
+    // 真实查询存在作业单元的两个不同标段（确定性排序）
+    const scopedUnits = await appCtx.ctx.db.query<{ id: string; code: string; section_id: string }>(
+      'SELECT id, code, section_id FROM work_units WHERE project_id = ? AND section_id IS NOT NULL ORDER BY code ASC',
+      [projectAId],
+    );
+    const s1Unit = scopedUnits[0];
+    expect(s1Unit).toBeTruthy();
+    const s1Id = s1Unit.section_id;
+    const otherUnit = scopedUnits.find((u) => u.section_id !== s1Id);
+    const s2Id = otherUnit?.section_id || '';
+
+    // 1) 难度评估接口
+    const diffRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/planning/difficulty`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(diffRes.statusCode).toBe(200);
+    expect(diffRes.json().data.items.length).toBeGreaterThanOrEqual(1);
+    expect(typeof diffRes.json().data.items[0].difficultyScore).toBe('number');
+
+    // 2) 为 s1 写入一条有效许可台账，验证基准排期自动解冻
+    await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/ledgers/permits`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        sectionId: s1Id,
+        title: '临时作业许可-测试',
+        status: '生效中',
+        recordDate: '2026-06-01',
+        dueDate: '2026-12-31',
+      },
+    });
+
+    // 3) 生成滚动计划
+    const rollRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/planning/generate`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { sectionId: s1Id, planType: 'rolling', name: '第一期滚动计划', unitIds: [s1Unit.id] },
+    });
+    expect(rollRes.statusCode).toBe(200);
+    expect(rollRes.json().data.planType).toBe('rolling');
+
+    // 4) 生成第 1 版基准计划（应触发许可自动解冻 effectiveFreezeDays === 0）
+    const base1Res = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/planning/generate`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        sectionId: s1Id,
+        planType: 'baseline',
+        name: '基准排期V1',
+        crewCount: 2,
+        avgDaysPerUnit: 10,
+        efficiencyFactor: 1.0,
+        permitFreezeDays: 20,
+        startDate: '2026-06-01',
+      },
+    });
+    expect(base1Res.statusCode).toBe(200);
+    const base1Id = base1Res.json().data.batchId as string;
+    expect(base1Res.json().data.permitUnlocked).toBe(true);
+    expect(base1Res.json().data.effectiveFreezeDays).toBe(0);
+
+    // 5) 再生成第 2 版基准计划并切换激活第 1 版
+    const base2Res = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/planning/generate`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { sectionId: s1Id, planType: 'baseline', name: '基准排期V2', crewCount: 1, avgDaysPerUnit: 12, startDate: '2026-06-05' },
+    });
+    expect(base2Res.statusCode).toBe(200);
+    const actRes = await appCtx.app.inject({
+      method: 'PATCH',
+      url: `/api/v1/projects/${projectAId}/planning/batches/${base1Id}/activate`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(actRes.statusCode).toBe(200);
+    expect(actRes.json().data.status).toBe('active');
+
+    // 6) 反推效率系数校准
+    const calRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/planning/calibrate`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { sectionId: s1Id, avgDaysPerUnit: 10 },
+    });
+    expect(calRes.statusCode).toBe(200);
+    expect(calRes.json().data.suggestedEfficiencyFactor).toBeGreaterThanOrEqual(0.3);
+
+    // 7) 通用自定义维度分类看板
+    const clsRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/planning/classify?field=region`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(clsRes.statusCode).toBe(200);
+    expect(clsRes.json().data.outlineMarkdown).toContain('分类汇报大纲');
+
+    // 8) 序时进度三轨曲线 & 总览指标聚合携带 scheduleCurve
+    const curveRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/planning/schedule-curve`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(curveRes.statusCode).toBe(200);
+    expect(curveRes.json().data.points.length).toBeGreaterThanOrEqual(2);
+
+    const metricsRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/dashboards/metrics`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(metricsRes.statusCode).toBe(200);
+    expect(metricsRes.json().data.scheduleCurve?.points?.length).toBeGreaterThanOrEqual(2);
+
+    // 9) 标段隔离校验：受限账号 pm_s01（仅绑定 s1Id）跨标段操作 s2Id 返回 403
+    if (s2Id) {
+      await appCtx.ctx.db.run(
+        'UPDATE project_members SET role_code = ?, section_scopes_json = ? WHERE project_id = ? AND user_id = (SELECT id FROM users WHERE username = ?)',
+        ['contractor_pm', JSON.stringify([s1Id]), projectAId, 'pm_s01'],
+      );
+      const denyRes = await appCtx.app.inject({
+        method: 'POST',
+        url: `/api/v1/projects/${projectAId}/planning/generate`,
+        headers: { authorization: `Bearer ${limitedToken}` },
+        payload: { sectionId: s2Id, planType: 'rolling', name: '越权测试' },
+      });
+      expect(denyRes.statusCode).toBe(403);
+      // 恢复 pm_s01 初始绑定标段，避免影响后续测试
+      await appCtx.ctx.db.run(
+        'UPDATE project_members SET section_scopes_json = ? WHERE project_id = ? AND user_id = (SELECT id FROM users WHERE username = ?)',
+        [JSON.stringify([sec1Id]), projectAId, 'pm_s01'],
+      );
+    }
+  });
+
+  it('26. 插件化天气适配器：默认关闭零外发与无坐标优雅回退', async () => {
+    const offRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/weather/forecast`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(offRes.statusCode).toBe(200);
+    expect(offRes.json().data.enabled).toBe(false);
+    expect(offRes.json().data.rainyDays).toEqual([]);
+
+    // 开启但无有效坐标 -> 离线优雅回退，不抛错
+    const proj = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const nextSettings = structuredClone(proj.json().data.project.settings);
+    nextSettings.weather = { enabled: true, provider: 'open_meteo', latitude: 0, longitude: 0, cityLabel: '离线测试', rainThresholdMm: 10, forecastDays: 5 };
+    await appCtx.app.inject({
+      method: 'PATCH',
+      url: `/api/v1/projects/${projectAId}/settings`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { settings: nextSettings },
+    });
+
+    const fbRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/weather/forecast`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(fbRes.statusCode).toBe(200);
+    expect(fbRes.json().data.enabled).toBe(true);
+    expect(fbRes.json().data.offlineFallback).toBe(true);
+  });
+
+  it('27. 外部表格/Webhook 同步连接器：Token 加密、SSRF 拦截、mockRows 单向同步与标段隔离', async () => {
+    // 1) SSRF 拦截云元数据与回环地址
+    const ssrfRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/sync-connectors`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { name: '恶意探针', webhookUrl: 'http://169.254.169.254/latest/meta-data/' },
+    });
+    expect(ssrfRes.statusCode).toBe(400);
+    expect(ssrfRes.json().code).toBe('SSRF_BLOCKED');
+
+    const scopedUnits = await appCtx.ctx.db.query<{ id: string; code: string; section_id: string }>(
+      'SELECT id, code, section_id FROM work_units WHERE project_id = ? AND section_id IS NOT NULL ORDER BY code ASC',
+      [projectAId],
+    );
+    const s1Unit = scopedUnits[0];
+    const s2Unit = scopedUnits.find((u) => u.section_id !== s1Unit.section_id);
+
+    // 2) 创建合法连接器并绑定 s1 标段 + 明文 Token
+    const createRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/sync-connectors`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        name: '云表格进度回写测试',
+        connectorType: 'wps_airscript',
+        webhookUrl: 'https://example.com/webhook/sheet-sync',
+        token: 'sync_secret_token_987654',
+        sheetName: '进度表',
+        syncTarget: 'unit_progress',
+        sectionId: s1Unit.section_id,
+        headerMap: { unitCode: '编码', stage: '阶段', progressNote: '说明' },
+      },
+    });
+    expect(createRes.statusCode).toBe(200);
+    const conn = createRes.json().data;
+    expect(conn.hasToken).toBe(true);
+    expect(conn.tokenMasked).not.toContain('987654'.slice(0, 2));
+    expect(conn.tokenMasked).toContain('****');
+
+    // 验证数据库内为 AES-256-GCM 密文而非明文
+    const rawRow = await appCtx.ctx.db.queryOne<{ encrypted_token: string }>(
+      'SELECT encrypted_token FROM external_sync_connectors WHERE id = ?',
+      [conn.id],
+    );
+    expect(rawRow?.encrypted_token.startsWith('v1:')).toBe(true);
+
+    // 3) 执行 dryRun 试算 + 正式同步（含跨标段单元自动跳过）
+    const mockRows: Array<Record<string, unknown>> = [
+      { 编码: s1Unit.code, 阶段: '主体施工', 说明: '来自云表格同步' },
+    ];
+    if (s2Unit) {
+      mockRows.push({ 编码: s2Unit.code, 阶段: '已完工', 说明: '越权标段应被跳过' });
+    }
+    const dryRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/sync-connectors/${conn.id}/run`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { dryRun: true, mockRows },
+    });
+    expect(dryRes.statusCode).toBe(200);
+    expect(dryRes.json().data.dryRun).toBe(true);
+    expect(dryRes.json().data.rowsApplied).toBe(1);
+    if (s2Unit) expect(dryRes.json().data.skippedOutOfScope).toBe(1);
+
+    const runRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/sync-connectors/${conn.id}/run`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { mockRows },
+    });
+    expect(runRes.statusCode).toBe(200);
+    expect(runRes.json().data.ok).toBe(true);
+
+    const afterUnit = await appCtx.ctx.db.queryOne<{ current_stage: string }>('SELECT current_stage FROM work_units WHERE id = ?', [
+      s1Unit.id,
+    ]);
+    expect(afterUnit?.current_stage).toBe('主体施工');
+
+    const logsRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/sync-connectors/logs`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(logsRes.statusCode).toBe(200);
+    expect(logsRes.json().data.length).toBeGreaterThanOrEqual(2);
+
+    // 4) 停用示例连接器后验证 external_sync 定时任务可正常创建与手动触发（零外网依赖）
+    await appCtx.app.inject({
+      method: 'PATCH',
+      url: `/api/v1/projects/${projectAId}/sync-connectors/${conn.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { enabled: false },
+    });
+    const stCreate = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/scheduled-tasks`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { name: '每日外部同步测试', taskType: 'external_sync', scheduleKind: 'daily', runTime: '07:00' },
+    });
+    expect(stCreate.statusCode).toBe(200);
+    const stRun = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/scheduled-tasks/${stCreate.json().data.id}/run`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(stRun.statusCode).toBe(200);
+    expect(stRun.json().data.ok).toBe(true);
+    expect(stRun.json().data.summary).toContain('外部同步');
+  });
+
+  it('28. 外部扩展应用插槽上下文透传 passContext 持久化校验', async () => {
+    const addRes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/system/external-apps',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        name: '通用 GIS 看板',
+        url: 'https://example.com/gis-viewer',
+        openMode: 'iframe',
+        passContext: true,
+        enabled: true,
+      },
+    });
+    expect(addRes.statusCode).toBe(200);
+    expect(addRes.json().data.passContext).toBe(true);
+    const appId = addRes.json().data.id as string;
+
+    const listRes = await appCtx.app.inject({
+      method: 'GET',
+      url: '/api/v1/system/external-apps',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(listRes.statusCode).toBe(200);
+    const found = (listRes.json().data as Array<{ id: string; passContext?: boolean }>).find((a) => a.id === appId);
+    expect(found?.passContext).toBe(true);
+  });
 });

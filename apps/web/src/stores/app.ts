@@ -34,6 +34,7 @@ export interface ExternalAppItem {
   url: string;
   openMode: 'new_tab' | 'iframe';
   allowedRoles: string[];
+  passContext?: boolean;
 }
 
 export const useAppStore = defineStore('app', () => {

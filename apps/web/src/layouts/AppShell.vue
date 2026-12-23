@@ -44,6 +44,7 @@ const navItems = computed<NavItem[]>(() => {
     { key: 'ledger', label: '登记中心', path: `/p/${pid}/ledger`, group: 'core', icon: '🗂️' },
     { key: 'milestones', label: '里程碑矩阵', path: `/p/${pid}/milestones`, group: 'exec', icon: '🚩' },
     { key: 'progress', label: '施工进度', path: `/p/${pid}/progress`, group: 'exec', icon: '🚧' },
+    { key: 'progress', label: '施工规划', path: `/p/${pid}/planning`, group: 'exec', icon: '📐' },
     { key: 'settlement', label: '月度结算', path: `/p/${pid}/settlement`, group: 'exec', icon: '💰' },
     { key: 'notice', label: '文档与签章', path: `/p/${pid}/docs`, group: 'exec', icon: '📜' },
     { key: 'dashboard', label: '日报与调度', path: `/p/${pid}/daily`, group: 'exec', icon: '📅' },
@@ -66,6 +67,19 @@ function switchProject(e: Event) {
 function handleLogout() {
   store.logout();
   router.push('/login');
+}
+
+function resolveExternalUrl(appItem: { url: string; passContext?: boolean }): string {
+  if (!appItem.passContext || !store.currentProject) return appItem.url;
+  try {
+    const u = new URL(appItem.url);
+    u.searchParams.set('projectId', store.currentProject.id);
+    u.searchParams.set('projectCode', store.currentProject.code);
+    u.searchParams.set('sectionScopes', (store.currentAccess?.sectionScopes || ['ALL']).join(','));
+    return u.toString();
+  } catch {
+    return appItem.url;
+  }
 }
 </script>
 
@@ -90,7 +104,7 @@ function handleLogout() {
           <div class="nav-group-label">核心业务</div>
           <RouterLink
             v-for="item in visibleNav.filter((n) => n.group === 'core')"
-            :key="item.key"
+            :key="item.path"
             class="nav-item"
             :class="{ active: route.path === item.path }"
             :to="item.path"
@@ -103,7 +117,7 @@ function handleLogout() {
           <div class="nav-group-label">履约执行</div>
           <RouterLink
             v-for="item in visibleNav.filter((n) => n.group === 'exec')"
-            :key="item.key"
+            :key="item.path"
             class="nav-item"
             :class="{ active: route.path === item.path }"
             :to="item.path"
@@ -118,7 +132,7 @@ function handleLogout() {
           </div>
           <RouterLink
             v-for="item in visibleNav.filter((n) => n.group === 'gov')"
-            :key="item.key"
+            :key="item.path"
             class="nav-item"
             :class="{ active: route.path === item.path }"
             :to="item.path"
@@ -158,7 +172,7 @@ function handleLogout() {
           <a
             v-if="appItem.openMode === 'new_tab'"
             class="ext-link"
-            :href="appItem.url"
+            :href="resolveExternalUrl(appItem)"
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -169,7 +183,7 @@ function handleLogout() {
             v-else
             class="ext-link"
             href="javascript:void(0)"
-            @click="iframeApp = { name: appItem.name, url: appItem.url }"
+            @click="iframeApp = { name: appItem.name, url: resolveExternalUrl(appItem) }"
           >
             <span class="ext-box-text">{{ appItem.name }}</span>
             <span>▣</span>

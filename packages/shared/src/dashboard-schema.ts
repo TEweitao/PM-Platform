@@ -13,7 +13,7 @@ import type {
   QueryEntityType,
 } from './types.js';
 
-/** 组件枚举值（9 类视觉表达方式） */
+/** 组件枚举值（10 类视觉表达方式） */
 export const WIDGET_TYPES = [
   'kpi_card',
   'gauge_ring',
@@ -22,6 +22,7 @@ export const WIDGET_TYPES = [
   'pie_donut',
   'trend_line',
   'gantt_timeline',
+  'schedule_curve',
   'alert_feed',
   'summary_table',
 ] as const;
@@ -169,6 +170,15 @@ export const WIDGET_CATALOG: WidgetCatalogEntry[] = [
     supportedMetrics: [
       { key: 'section_gantt', label: '标段工期与进度甘特图', defaultGroupBy: 'section' },
       { key: 'unit_gantt', label: '重点作业单元排期甘特图', defaultGroupBy: 'unit' },
+    ],
+  },
+  {
+    type: 'schedule_curve',
+    label: '序时进度警戒线',
+    description: '按计划基准曲线、实际完工累计与时间消耗警戒线三轨对比（支持单元数/产值双口径）',
+    defaultColSpan: 12,
+    supportedMetrics: [
+      { key: 'schedule_curve', label: '序时进度三轨对比（计划/实际/警戒线）' },
     ],
   },
   {

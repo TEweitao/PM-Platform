@@ -93,6 +93,11 @@ watch(
 
 function selectType(nextType: DashboardWidgetConfig['type']) {
   draft.type = nextType;
+  if (nextType === 'schedule_curve') {
+    draft.metricKey = 'schedule_curve';
+    draft.colSpan = 12;
+    return;
+  }
   if (!draft.query) return;
   if (nextType === 'kpi_card' || nextType === 'gauge_ring') {
     draft.query.groupBy = undefined;
@@ -125,9 +130,14 @@ function removeFilter(idx: number) {
 }
 
 function submitSave() {
-  // 保存自定义查询时移除旧 preset metricKey 避免冲突
   const out = structuredClone(draft);
-  if (out.query) delete out.metricKey;
+  if (out.type === 'schedule_curve') {
+    out.metricKey = 'schedule_curve';
+    delete out.query;
+  } else if (out.query) {
+    // 保存自定义查询时移除旧 preset metricKey 避免冲突
+    delete out.metricKey;
+  }
   emit('save', out);
 }
 </script>
@@ -212,7 +222,10 @@ function submitSave() {
           </div>
 
           <!-- 2. 数据口径配置 -->
-          <div v-if="draft.query" class="card" style="background: var(--fill-2); display: grid; gap: 10px">
+          <div v-if="draft.type === 'schedule_curve'" class="card" style="background: var(--fill-2); font-size: 13px; color: var(--text-2)">
+            此卡片自动绑定当前项目的「施工规划引擎」，实时展示计划基准、实际累计与时间消耗警戒线三轨对比（支持单元数/估算造价双口径切换）。
+          </div>
+          <div v-else-if="draft.query" class="card" style="background: var(--fill-2); display: grid; gap: 10px">
             <div style="font-weight: 600; font-size: 13px">二、配置数据口径（实体 · 聚合 · 自定义字段分组 · 筛选）</div>
             <div class="grid-12" style="gap: 8px">
               <div class="col-4">

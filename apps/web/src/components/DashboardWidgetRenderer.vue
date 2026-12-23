@@ -4,8 +4,8 @@
  * @description 正交化看板组件统一渲染器：
  * 同时支持传统 preset metricKey 与动态 WidgetQueryResult，零重型依赖渲染 9 类多元表达及细粒度样式切换。
  */
-import { computed } from 'vue';
-import type { DashboardWidgetConfig, WidgetQueryResult } from '@pmp/shared';
+import { computed, ref } from 'vue';
+import type { DashboardWidgetConfig, ScheduleCurvePayload, WidgetQueryResult } from '@pmp/shared';
 
 export interface DashboardMetricsPayload {
   kpis: Record<string, { value: number; unit: string; sub: string }>;
@@ -31,6 +31,7 @@ export interface DashboardMetricsPayload {
   regionDistribution: Array<{ label: string; value: number }>;
   monthlyTrend: Array<{ month: string; outputValue: number; actualPay: number }>;
   unitGantt: Array<{ code: string; name: string; stage: string; done: boolean; startDate: string; endDate: string }>;
+  scheduleCurve?: ScheduleCurvePayload;
   milestones: Array<Record<string, unknown>>;
   alerts: Array<{ id: string; level: string; category: string; title: string; dueDate: string }>;
 }
@@ -226,6 +227,61 @@ const ganttModel = computed(() => {
     maxLabel: new Date(maxTs).toISOString().slice(0, 10),
     todayLeft,
     rows,
+  };
+});
+
+/** 第 10 类组件：序时进度警戒线（单元数 / 估算造价双口径） */
+const curveMode = ref<'count' | 'amount'>('count');
+const curveModel = computed(() => {
+  const sc = props.metrics?.scheduleCurve;
+  if (!sc || !sc.points.length) return null;
+  const isAmt = curveMode.value === 'amount';
+  const maxV = Math.max(1, isAmt ? sc.totalAmount : sc.totalUnits);
+  const w = 640;
+  const h = 190;
+  const padL = 48;
+  const padR = 20;
+  const padT = 18;
+  const padB = 30;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const n = sc.points.length;
+  const mapX = (i: number) => (n === 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW);
+  const mapY = (v: number) => padT + plotH - (Math.min(maxV, Math.max(0, v)) / maxV) * plotH;
+
+  const plannedPts = sc.points.map((p, i) => `${mapX(i).toFixed(1)},${mapY(isAmt ? p.plannedAmount : p.plannedCount).toFixed(1)}`).join(' ');
+  const actualPts = sc.points.map((p, i) => `${mapX(i).toFixed(1)},${mapY(isAmt ? p.actualAmount : p.actualCount).toFixed(1)}`).join(' ');
+  const warningPts = sc.points.map((p, i) => `${mapX(i).toFixed(1)},${mapY(isAmt ? p.warningAmount : p.warningCount).toFixed(1)}`).join(' ');
+
+  const t0 = Date.parse(`${sc.startDate}T00:00:00Z`);
+  const t1 = Date.parse(`${sc.endDate}T00:00:00Z`);
+  const tt = Date.parse(`${sc.today}T00:00:00Z`);
+  const todayX = padL + Math.min(1, Math.max(0, (tt - t0) / Math.max(1, t1 - t0))) * plotW;
+
+  const latestActualPoint = sc.points.filter((p) => p.date <= sc.today).slice(-1)[0] || sc.points[0];
+  const actualVal = isAmt ? latestActualPoint.actualAmount : latestActualPoint.actualCount;
+  const warnVal = isAmt ? latestActualPoint.warningAmount : latestActualPoint.warningCount;
+  const gap = Math.round((actualVal - warnVal) * 100) / 100;
+
+  return {
+    w,
+    h,
+    padL,
+    padB,
+    plotH,
+    maxV,
+    plannedPts,
+    actualPts,
+    warningPts,
+    todayX,
+    sourceLabel: sc.sourceLabel,
+    startDate: sc.startDate,
+    endDate: sc.endDate,
+    today: sc.today,
+    actualVal,
+    warnVal,
+    gap,
+    isAmt,
   };
 });
 </script>
@@ -445,7 +501,41 @@ const ganttModel = computed(() => {
       </div>
     </div>
 
-    <!-- 8. 待办与风险预警列表 -->
+    <!-- 8. 序时进度警戒线（计划基准 / 实际累计 / 时间消耗警戒线） -->
+    <div v-else-if="widget.type === 'schedule_curve'" style="display: grid; gap: 8px">
+      <div v-if="!curveModel" style="color: var(--muted); font-size: 13px; text-align: center; padding: 24px">暂无足够计划日期生成序时曲线</div>
+      <template v-else>
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px">
+          <div style="display: flex; gap: 12px; align-items: center">
+            <span style="color: var(--brand)">-- 计划基准</span>
+            <span style="color: var(--ok)">— 实际累计</span>
+            <span style="color: var(--warn)">·- 警戒线(线性)</span>
+            <span class="tag" :class="curveModel.gap >= 0 ? 'tag-ok' : 'tag-err'">
+              较警戒线 {{ curveModel.gap >= 0 ? '+' : '' }}{{ curveModel.isAmt ? `¥${curveModel.gap.toLocaleString('zh-CN')}` : `${curveModel.gap} 项` }}
+            </span>
+          </div>
+          <div style="display: flex; gap: 6px; align-items: center">
+            <span style="color: var(--muted)">口径：{{ curveModel.sourceLabel }}</span>
+            <button type="button" class="btn btn-sm" :class="{ 'btn-primary': curveMode === 'count' }" @click="curveMode = 'count'">单元数</button>
+            <button type="button" class="btn btn-sm" :class="{ 'btn-primary': curveMode === 'amount' }" @click="curveMode = 'amount'">估算造价</button>
+          </div>
+        </div>
+        <svg :viewBox="`0 0 ${curveModel.w} ${curveModel.h}`" style="width: 100%; height: 195px">
+          <line :x1="curveModel.padL" :y1="curveModel.h - curveModel.padB" :x2="curveModel.w - 20" :y2="curveModel.h - curveModel.padB" stroke="#cbd5e1" />
+          <line :x1="curveModel.todayX" y1="16" :x2="curveModel.todayX" :y2="curveModel.h - curveModel.padB" stroke="#f53f3f" stroke-dasharray="3 3" />
+          <polyline :points="curveModel.warningPts" fill="none" stroke="#ff7d00" stroke-width="1.8" stroke-dasharray="6 4" />
+          <polyline :points="curveModel.plannedPts" fill="none" stroke="#165dff" stroke-width="2" stroke-dasharray="4 3" />
+          <polyline :points="curveModel.actualPts" fill="none" stroke="#00b42a" stroke-width="2.6" />
+          <text :x="curveModel.padL" :y="curveModel.h - 10" font-size="10" fill="#64748b">{{ curveModel.startDate }}</text>
+          <text :x="curveModel.todayX" y="12" font-size="10" fill="#f53f3f" text-anchor="middle">今日</text>
+          <text :x="curveModel.w - 20" :y="curveModel.h - 10" font-size="10" fill="#64748b" text-anchor="end">{{ curveModel.endDate }}</text>
+          <text :x="curveModel.padL - 6" y="22" font-size="10" fill="#64748b" text-anchor="end">{{ curveModel.isAmt ? Math.round(curveModel.maxV).toLocaleString('zh-CN') : curveModel.maxV }}</text>
+          <text :x="curveModel.padL - 6" :y="curveModel.h - curveModel.padB" font-size="10" fill="#64748b" text-anchor="end">0</text>
+        </svg>
+      </template>
+    </div>
+
+    <!-- 9. 待办与风险预警列表 -->
     <div v-else-if="widget.type === 'alert_feed'" style="display: grid; gap: 8px; max-height: 240px; overflow-y: auto">
       <div v-if="!metrics?.alerts?.length" style="color: var(--ok); font-size: 13px">✓ 当前无到期或逾期预警事项</div>
       <div

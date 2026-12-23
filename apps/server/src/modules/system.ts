@@ -317,8 +317,9 @@ export function registerSystemRoutes(app: FastifyInstance, ctx: AppContext): voi
       allowed_roles_json: string;
       sort_order: number;
       enabled: number;
+      pass_context: number;
     }>(
-      `SELECT id, project_id, name, subtitle, url, open_mode, allowed_roles_json, sort_order, enabled
+      `SELECT id, project_id, name, subtitle, url, open_mode, allowed_roles_json, sort_order, enabled, pass_context
        FROM external_apps
        ${all ? '' : 'WHERE enabled = 1'}
        ORDER BY sort_order ASC, created_at ASC`,
@@ -335,6 +336,7 @@ export function registerSystemRoutes(app: FastifyInstance, ctx: AppContext): voi
         allowedRoles: JSON.parse(r.allowed_roles_json || '[]') as string[],
         sortOrder: r.sort_order,
         enabled: Boolean(r.enabled),
+        passContext: Boolean(r.pass_context),
       }));
     return { ok: true, data: filtered };
   });
@@ -353,6 +355,7 @@ export function registerSystemRoutes(app: FastifyInstance, ctx: AppContext): voi
       allowedRoles: z.array(z.string()).default([]),
       sortOrder: z.number().int().default(0),
       enabled: z.boolean().default(true),
+      passContext: z.boolean().default(false),
     });
     const parsed = schema.safeParse(req.body || {});
     if (!parsed.success) {
@@ -361,8 +364,8 @@ export function registerSystemRoutes(app: FastifyInstance, ctx: AppContext): voi
     const d = parsed.data;
     const id = d.id || crypto.randomUUID();
     await ctx.db.run(
-      `INSERT INTO external_apps (id, project_id, name, subtitle, url, open_mode, allowed_roles_json, sort_order, enabled, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO external_apps (id, project_id, name, subtitle, url, open_mode, allowed_roles_json, sort_order, enabled, pass_context, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          project_id = excluded.project_id,
          name = excluded.name,
@@ -371,7 +374,8 @@ export function registerSystemRoutes(app: FastifyInstance, ctx: AppContext): voi
          open_mode = excluded.open_mode,
          allowed_roles_json = excluded.allowed_roles_json,
          sort_order = excluded.sort_order,
-         enabled = excluded.enabled`,
+         enabled = excluded.enabled,
+         pass_context = excluded.pass_context`,
       [
         id,
         d.projectId || null,
@@ -382,10 +386,11 @@ export function registerSystemRoutes(app: FastifyInstance, ctx: AppContext): voi
         JSON.stringify(d.allowedRoles),
         d.sortOrder,
         d.enabled ? 1 : 0,
+        d.passContext ? 1 : 0,
         nowTimestamp(),
       ],
     );
-    return { ok: true, data: { id } };
+    return { ok: true, data: { id, passContext: d.passContext } };
   });
 
   /** 删除外部扩展应用插槽 */

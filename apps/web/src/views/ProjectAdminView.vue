@@ -14,8 +14,11 @@ import {
   WATERMARK_STYLE_PRESETS,
   createDefaultPhotoWatermarkConfig,
   createDefaultProjectAgentConfig,
+  createDefaultWeatherConfig,
   type ApiKeyRecord,
   type ApiStatsSummary,
+  type ExternalSyncConnectorRecord,
+  type ExternalSyncLogRecord,
   type ModuleKey,
   type ProjectCustomRole,
   type ProjectRoleCode,
@@ -32,7 +35,7 @@ const route = useRoute();
 const store = useAppStore();
 const projectId = computed(() => String(route.params.projectId));
 
-const activeTab = ref<'settings' | 'agent' | 'watermark' | 'members' | 'rbac' | 'api' | 'feedback' | 'clauses' | 'health'>('settings');
+const activeTab = ref<'settings' | 'agent' | 'watermark' | 'sync' | 'members' | 'rbac' | 'api' | 'feedback' | 'clauses' | 'health'>('settings');
 const settingsDraft = ref<ProjectSettings | null>(null);
 const wmPreviewUrl = ref('');
 const wmFieldLabels: Array<{ key: keyof NonNullable<ProjectSettings['watermark']>['fields']; label: string }> = [
@@ -56,7 +59,21 @@ const healthReport = ref<{ score: number; summary: Record<string, number>; issue
 const apiKeys = ref<ApiKeyRecord[]>([]);
 const apiStats = ref<ApiStatsSummary | null>(null);
 const feedbackList = ref<UserFeedbackRecord[]>([]);
+const syncConnectors = ref<ExternalSyncConnectorRecord[]>([]);
+const syncLogs = ref<ExternalSyncLogRecord[]>([]);
+const weatherTestMsg = ref('');
 const newlyCreatedKey = ref('');
+
+const newSync = reactive({
+  name: '',
+  connectorType: 'http_json' as 'wps_airscript' | 'http_json',
+  webhookUrl: '',
+  token: '',
+  sheetName: '',
+  syncTarget: 'unit_progress' as 'unit_progress' | 'daily_report' | 'unit_issue',
+  sectionId: '',
+  headerMapText: '{"unitCode":"unitCode","stage":"stage","progressNote":"progressNote"}',
+});
 
 const newRole = reactive({ roleCode: '', roleName: '', description: '' });
 const newApiKey = reactive({ name: '', permissionMode: 'read' as 'read' | 'write', rateLimitPerMin: 60, expiresAt: '', scopeMode: 'ALL' as 'ALL' | 'CUSTOM', sectionIds: [] as string[] });
@@ -82,8 +99,11 @@ async function loadAll() {
     if (!settingsDraft.value.watermark) {
       settingsDraft.value.watermark = createDefaultPhotoWatermarkConfig();
     }
+    if (!settingsDraft.value.weather) {
+      settingsDraft.value.weather = createDefaultWeatherConfig();
+    }
   }
-  const [mRes, uRes, sRes, rRes, pRes, cRes, hRes, kRes, stRes, fbRes] = await Promise.all([
+  const [mRes, uRes, sRes, rRes, pRes, cRes, hRes, kRes, stRes, fbRes, scRes, slRes] = await Promise.all([
     apiRequest<typeof members.value>(`/api/v1/projects/${projectId.value}/members`),
     apiRequest<typeof allUsers.value>('/api/v1/system/users'),
     apiRequest<typeof sections.value>(`/api/v1/projects/${projectId.value}/sections`),
@@ -94,6 +114,8 @@ async function loadAll() {
     apiRequest<ApiKeyRecord[]>(`/api/v1/projects/${projectId.value}/api-keys`),
     apiRequest<ApiStatsSummary>(`/api/v1/projects/${projectId.value}/api-stats`),
     apiRequest<UserFeedbackRecord[]>(`/api/v1/projects/${projectId.value}/feedback`),
+    apiRequest<ExternalSyncConnectorRecord[]>(`/api/v1/projects/${projectId.value}/sync-connectors`),
+    apiRequest<ExternalSyncLogRecord[]>(`/api/v1/projects/${projectId.value}/sync-connectors/logs`),
   ]);
   members.value = mRes;
   allUsers.value = uRes;
@@ -105,6 +127,8 @@ async function loadAll() {
   apiKeys.value = kRes;
   apiStats.value = stRes;
   feedbackList.value = fbRes;
+  syncConnectors.value = scRes;
+  syncLogs.value = slRes;
 }
 
 onMounted(loadAll);
@@ -257,6 +281,66 @@ async function toggleApiKey(k: ApiKeyRecord) {
   await loadAll();
 }
 
+async function testWeatherFetch() {
+  const res = await apiRequest<{ enabled: boolean; rainyDays: Array<{ date: string }>; note?: string; offlineFallback?: boolean }>(
+    `/api/v1/projects/${projectId.value}/weather/forecast`,
+  );
+  weatherTestMsg.value = res.note || (res.enabled ? `强降雨预警 ${res.rainyDays.length} 天` : '天气插件未启用');
+  store.toast(weatherTestMsg.value, res.offlineFallback ? 'warn' : 'ok');
+}
+
+async function createSyncConnector() {
+  try {
+    let headerMap: Record<string, string> = {};
+    if (newSync.headerMapText.trim()) headerMap = JSON.parse(newSync.headerMapText);
+    await apiRequest(`/api/v1/projects/${projectId.value}/sync-connectors`, {
+      method: 'POST',
+      body: {
+        name: newSync.name,
+        connectorType: newSync.connectorType,
+        webhookUrl: newSync.webhookUrl,
+        token: newSync.token,
+        sheetName: newSync.sheetName,
+        syncTarget: newSync.syncTarget,
+        sectionId: newSync.sectionId || null,
+        headerMap,
+        enabled: true,
+      },
+    });
+    Object.assign(newSync, { name: '', webhookUrl: '', token: '', sheetName: '', sectionId: '' });
+    await loadAll();
+    store.toast('外部同步连接器已加密保存', 'ok');
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  }
+}
+
+async function runSyncConnector(id: string) {
+  try {
+    const res = await apiRequest<{ ok: boolean; summary: string }>(`/api/v1/projects/${projectId.value}/sync-connectors/${id}/run`, {
+      method: 'POST',
+      body: {},
+    });
+    await loadAll();
+    store.toast(res.summary, res.ok ? 'ok' : 'warn');
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  }
+}
+
+async function toggleSyncConnector(c: ExternalSyncConnectorRecord) {
+  await apiRequest(`/api/v1/projects/${projectId.value}/sync-connectors/${c.id}`, {
+    method: 'PATCH',
+    body: { enabled: !c.enabled },
+  });
+  await loadAll();
+}
+
+async function deleteSyncConnector(id: string) {
+  await apiRequest(`/api/v1/projects/${projectId.value}/sync-connectors/${id}`, { method: 'DELETE' });
+  await loadAll();
+}
+
 async function deleteApiKey(id: string) {
   await apiRequest(`/api/v1/projects/${projectId.value}/api-keys/${id}`, { method: 'DELETE' });
   await loadAll();
@@ -294,6 +378,7 @@ async function addClause() {
       <button class="tab-btn" :class="{ active: activeTab === 'settings' }" @click="activeTab = 'settings'">字段与规则配置</button>
       <button class="tab-btn" :class="{ active: activeTab === 'agent' }" @click="activeTab = 'agent'">🤖 Agent 业务配置</button>
       <button class="tab-btn" :class="{ active: activeTab === 'watermark' }" @click="activeTab = 'watermark'">📷 照片水印配置</button>
+      <button class="tab-btn" :class="{ active: activeTab === 'sync' }" @click="activeTab = 'sync'">🔗 外部同步与天气</button>
       <button class="tab-btn" :class="{ active: activeTab === 'members' }" @click="activeTab = 'members'">成员与标段授权</button>
       <button class="tab-btn" :class="{ active: activeTab === 'rbac' }" @click="activeTab = 'rbac'">角色权限矩阵</button>
       <button class="tab-btn" :class="{ active: activeTab === 'api' }" @click="activeTab = 'api'">🔑 开放 API 与监控</button>
@@ -743,6 +828,97 @@ async function addClause() {
             </tr>
           </tbody>
         </table>
+      </div>
+    </div>
+
+    <!-- 外部同步与插件化天气 -->
+    <div v-else-if="activeTab === 'sync' && settingsDraft?.weather" style="display: grid; gap: 14px">
+      <div class="card" style="background: var(--fill-2); display: grid; gap: 10px">
+        <div style="display: flex; justify-content: space-between; align-items: center">
+          <strong>🌤️ 插件化天气适配器（Open-Meteo，默认关闭）</strong>
+          <label style="font-size: 13px"><input v-model="settingsDraft.weather.enabled" type="checkbox" /> 启用天气预报与降雨缓冲</label>
+        </div>
+        <div class="grid-12" style="gap: 8px">
+          <div class="col-3"><label class="field-label">地点标签</label><input v-model="settingsDraft.weather.cityLabel" class="input" placeholder="如：项目所在区" /></div>
+          <div class="col-3"><label class="field-label">纬度 (Latitude)</label><input v-model.number="settingsDraft.weather.latitude" type="number" step="0.001" class="input" /></div>
+          <div class="col-3"><label class="field-label">经度 (Longitude)</label><input v-model.number="settingsDraft.weather.longitude" type="number" step="0.001" class="input" /></div>
+          <div class="col-1"><label class="field-label">阈值mm</label><input v-model.number="settingsDraft.weather.rainThresholdMm" type="number" class="input" /></div>
+          <div class="col-2"><label class="field-label">预报天数</label><input v-model.number="settingsDraft.weather.forecastDays" type="number" min="1" max="16" class="input" /></div>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center">
+          <span style="font-size: 12px; color: var(--muted)">{{ weatherTestMsg || '未启用时零外部请求；断网环境自动回退不报错。' }}</span>
+          <div style="display: flex; gap: 8px">
+            <button class="btn btn-sm" @click="testWeatherFetch">即时拉取天气预报</button>
+            <button class="btn btn-sm btn-primary" @click="saveSettings">保存天气配置</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="background: var(--fill-2); display: grid; gap: 10px">
+        <strong>🔄 外部云表格 / Webhook 同步连接器（Token AES-256-GCM 加密）</strong>
+        <div class="grid-12" style="gap: 8px">
+          <div class="col-3"><input v-model="newSync.name" class="input" placeholder="连接器名称" /></div>
+          <div class="col-2">
+            <select v-model="newSync.connectorType" class="select">
+              <option value="http_json">HTTP JSON</option>
+              <option value="wps_airscript">WPS AirScript</option>
+            </select>
+          </div>
+          <div class="col-4"><input v-model="newSync.webhookUrl" class="input" placeholder="https:// 外部 Webhook 地址" /></div>
+          <div class="col-3"><input v-model="newSync.token" class="input" placeholder="Bearer Token (加密存储)" /></div>
+          <div class="col-3"><input v-model="newSync.sheetName" class="input" placeholder="工作表名(可选)" /></div>
+          <div class="col-3">
+            <select v-model="newSync.syncTarget" class="select">
+              <option value="unit_progress">作业单元阶段推进</option>
+              <option value="daily_report">标段每日速报</option>
+              <option value="unit_issue">作业单元卡点</option>
+            </select>
+          </div>
+          <div class="col-3">
+            <select v-model="newSync.sectionId" class="select">
+              <option value="">不限标段</option>
+              <option v-for="s in sections" :key="s.id" :value="s.id">{{ s.code }} {{ s.name }}</option>
+            </select>
+          </div>
+          <div class="col-3"><button class="btn btn-primary" style="width: 100%" @click="createSyncConnector">+ 添加连接器</button></div>
+          <div class="col-12"><input v-model="newSync.headerMapText" class="input" placeholder='字段映射 JSON，如 {"unitCode":"编码","stage":"阶段"}' /></div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>名称</th><th>类型</th><th>目标</th><th>凭据</th><th>最近状态</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr v-if="!syncConnectors.length"><td colspan="6" style="text-align: center; color: var(--muted)">暂无外部同步连接器</td></tr>
+              <tr v-for="c in syncConnectors" :key="c.id">
+                <td><strong>{{ c.name }}</strong></td>
+                <td>{{ c.connectorType }}</td>
+                <td>{{ c.syncTarget }}</td>
+                <td style="font-size: 12px">{{ c.hasToken ? c.tokenMasked : '无' }}</td>
+                <td style="font-size: 12px">{{ c.lastSummary || '未执行' }}</td>
+                <td style="display: flex; gap: 6px">
+                  <button class="btn btn-sm" @click="toggleSyncConnector(c)">{{ c.enabled ? '停用' : '启用' }}</button>
+                  <button class="btn btn-sm btn-primary" @click="runSyncConnector(c.id)">执行</button>
+                  <button class="btn btn-sm btn-danger" @click="deleteSyncConnector(c.id)">删</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div v-if="syncLogs.length" class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>时间</th><th>连接器</th><th>结果</th><th>读/写</th><th>摘要</th></tr></thead>
+            <tbody>
+              <tr v-for="l in syncLogs.slice(0, 10)" :key="l.id">
+                <td style="font-size: 12px">{{ l.createdAt.slice(0, 16) }}</td>
+                <td>{{ l.connectorName }}</td>
+                <td><span class="tag" :class="l.ok ? 'tag-ok' : 'tag-err'">{{ l.ok ? '成功' : '失败' }}</span></td>
+                <td class="num">{{ l.rowsRead }} / {{ l.rowsApplied }}</td>
+                <td style="font-size: 12px">{{ l.summary }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
 

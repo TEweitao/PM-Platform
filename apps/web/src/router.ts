@@ -16,6 +16,7 @@ import SettlementView from './views/SettlementView.vue';
 import NoticePrintView from './views/NoticePrintView.vue';
 import DocumentsView from './views/DocumentsView.vue';
 import DailyScheduleView from './views/DailyScheduleView.vue';
+import PlanningView from './views/PlanningView.vue';
 import ProjectAdminView from './views/ProjectAdminView.vue';
 import SystemAdminView from './views/SystemAdminView.vue';
 import AgentConfigView from './views/AgentConfigView.vue';
@@ -36,6 +37,7 @@ export const router = createRouter({
     { path: '/p/:projectId/settlement', component: SettlementView },
     { path: '/p/:projectId/docs', component: DocumentsView },
     { path: '/p/:projectId/daily', component: DailyScheduleView },
+    { path: '/p/:projectId/planning', component: PlanningView },
     { path: '/p/:projectId/notice/:recordId', component: NoticePrintView },
     { path: '/p/:projectId/admin', component: ProjectAdminView },
     { path: '/', redirect: '/projects' },

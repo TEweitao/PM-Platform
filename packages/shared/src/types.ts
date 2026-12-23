@@ -90,6 +90,10 @@ export interface ProjectSettings {
   agent?: ProjectAgentConfig;
   /** 项目级现场照片工程水印配置 */
   watermark?: PhotoWatermarkConfig;
+  /** 项目级插件化天气配置（默认关闭） */
+  weather?: WeatherPluginConfig;
+  /** 项目级通用施工规划配置 */
+  planning?: ProjectPlanningConfig;
 }
 
 /* ======================== 现场照片工程水印配置 ======================== */
@@ -259,7 +263,7 @@ export type LedgerResourceType =
   | 'supervision'
   | 'settlement_docs';
 
-/** 看板预设组件类型（9 类） */
+/** 看板预设组件类型（10 类） */
 export type DashboardWidgetType =
   | 'kpi_card'
   | 'gauge_ring'
@@ -268,6 +272,7 @@ export type DashboardWidgetType =
   | 'pie_donut'
   | 'trend_line'
   | 'gantt_timeline'
+  | 'schedule_curve'
   | 'alert_feed'
   | 'summary_table';
 
@@ -763,7 +768,7 @@ export interface DailyBriefPreview {
 }
 
 /** 内置定时任务类型 */
-export type ScheduledTaskType = 'due_reminder' | 'daily_brief' | 'daily_chase' | 'agent_prompt';
+export type ScheduledTaskType = 'due_reminder' | 'daily_brief' | 'daily_chase' | 'agent_prompt' | 'external_sync';
 /** 内置定时任务调度周期 */
 export type ScheduledTaskKind = 'daily' | 'workdays' | 'weekly' | 'monthly' | 'once';
 
@@ -929,4 +934,143 @@ export interface ManualSearchResponse {
     hasAccess: boolean;
     accessHint: string;
   }>;
+}
+
+/* ======================== 通用施工规划引擎、插件化天气与外部同步连接器 ======================== */
+
+/** 难度评估可配置因子（零行业硬编码） */
+export interface DifficultyFactorDef {
+  key: string;
+  label: string;
+  /** 对应标准字段（estimatedAmount/drawingCount/region/currentStage）或自定义字段（extra:<key>） */
+  fieldKey: string;
+  /** 权重（相对值，系统自动归一化至 0~100） */
+  weight: number;
+  mode: 'numeric' | 'non_empty' | 'match_values';
+  matchValues?: string[];
+}
+
+/** 工序排期模型默认参数 */
+export interface PlanProcessConfig {
+  crewCount: number;
+  avgDaysPerUnit: number;
+  efficiencyFactor: number;
+  permitFreezeDays: number;
+  weatherDelayEnabled: boolean;
+  startDate: string;
+}
+
+/** 项目级施工规划配置 */
+export interface ProjectPlanningConfig {
+  difficultyFactors: DifficultyFactorDef[];
+  defaultProcess: PlanProcessConfig;
+}
+
+/** 插件化天气适配器配置（默认关闭，零外部依赖） */
+export interface WeatherPluginConfig {
+  enabled: boolean;
+  provider: 'open_meteo';
+  latitude: number;
+  longitude: number;
+  cityLabel: string;
+  rainThresholdMm: number;
+  forecastDays: number;
+}
+
+/** 施工规划批次记录（rolling 滚动计划 / baseline 基准计划） */
+export interface PlanBatchRecord {
+  id: string;
+  projectId: string;
+  sectionId: string;
+  sectionCode?: string;
+  sectionName?: string;
+  name: string;
+  planType: 'rolling' | 'baseline';
+  status: 'active' | 'archived';
+  params: Record<string, unknown>;
+  unitCount: number;
+  startDate: string;
+  endDate: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 施工规划批次明细记录 */
+export interface PlanItemRecord {
+  id: string;
+  projectId: string;
+  batchId: string;
+  sectionId: string;
+  workUnitId: string;
+  workUnitCode: string;
+  workUnitName: string;
+  difficultyScore: number;
+  difficultyLevel: '高' | '中' | '低';
+  seqOrder: number;
+  plannedStartDate: string;
+  plannedEndDate: string;
+  plannedDays: number;
+  remark: string;
+}
+
+/** 序时进度警戒线单日/节点数据 */
+export interface ScheduleCurvePoint {
+  date: string;
+  plannedCount: number;
+  actualCount: number;
+  warningCount: number;
+  plannedAmount: number;
+  actualAmount: number;
+  warningAmount: number;
+}
+
+/** 序时进度三轨对比数据包 */
+export interface ScheduleCurvePayload {
+  startDate: string;
+  endDate: string;
+  today: string;
+  totalUnits: number;
+  totalAmount: number;
+  points: ScheduleCurvePoint[];
+  sourceLabel: string;
+}
+
+/** 外部表格 / Webhook 同步目标业务 */
+export type ExternalSyncTarget = 'unit_progress' | 'daily_report' | 'unit_issue';
+
+/** 外部云表格 / Webhook 同步连接器记录（Token 加密存库、读取脱敏） */
+export interface ExternalSyncConnectorRecord {
+  id: string;
+  projectId: string;
+  sectionId: string | null;
+  name: string;
+  connectorType: 'wps_airscript' | 'http_json';
+  webhookUrl: string;
+  hasToken: boolean;
+  tokenMasked: string;
+  sheetName: string;
+  headerMap: Record<string, string>;
+  syncTarget: ExternalSyncTarget;
+  enabled: boolean;
+  lastSyncAt: string;
+  lastStatus: string;
+  lastSummary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 外部同步执行日志记录 */
+export interface ExternalSyncLogRecord {
+  id: string;
+  projectId: string;
+  connectorId: string;
+  connectorName: string;
+  ok: boolean;
+  rowsRead: number;
+  rowsApplied: number;
+  summary: string;
+  errorMsg: string;
+  durationMs: number;
+  createdAt: string;
 }

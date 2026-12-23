@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.5.0] - 2026-12-23
+
+v0.2.0–v0.5.0 演进路线图收官版本：上线通用施工规划引擎、第 10 类驾驶舱组件「序时进度警戒线」、插件化天气适配器、通用外部云表格/Webhook 同步连接器与外部扩展插槽上下文透传。
+
+### Added
+- **通用施工规划与分类分析引擎**（`apps/server/src/modules/planning.ts`、`apps/web/src/views/PlanningView.vue`）：
+  - 新增 `plan_batches`、`plan_items` 数据表及 `/p/:projectId/planning` 四栏工作台；
+  - 支持可配置多因子权重难度评分（归一化 0~100 / 高中低分级）与滚动计划生成；
+  - 支持工序/班组并行基准排期、台账有效许可自动解冻检测、可选降雨缓冲与历史完工效率反推校准；
+  - 支持计划批次切换激活/归档/删除/重置，以及按任意标准或自定义字段（`extra:<key>`）聚类的通用分类汇报看板（含 Markdown 大纲复制与 CSV 导出）。
+- **总览驾驶舱新增第 10 类组件「序时进度警戒线」**（`schedule_curve`）：
+  - 基于计划基准、实际完工累计与时间消耗线性警戒线三轨对比（支持单元数 / 估算造价双口径切换）。
+- **插件化天气适配器**（`apps/server/src/modules/weather.ts`）：
+  - 默认关闭、零外部请求；启用后对接 Open-Meteo 公开接口（30 分钟内存缓存、超时或断网自动优雅回退不报错）。
+- **通用外部云表格 / Webhook 同步连接器**（`apps/server/src/modules/external-sync.ts`）：
+  - 新增 `external_sync_connectors` 与 `external_sync_logs` 表，Token 使用 AES-256-GCM 加密存库、读取脱敏，Webhook 地址强制经过 SSRF 安全校验；
+  - 支持字段映射 JSON、live 拉取或 `mockRows` 试算/单向同步至作业单元阶段、每日速报与卡点追踪，严格按标段隔离并接入内置定时任务（`external_sync`）。
+- **外部扩展应用插槽上下文透传**：
+  - `external_apps` 新增 `pass_context` 选项及 `work_units` 可选 `lng`/`lat` 坐标列，开启后外链/内嵌自动附加 `projectId`、`projectCode` 与 `sectionScopes` 参数。
+
 ## [v0.4.0] - 2026-12-23
 
 上线开放 Agent API 生态（`/api/agent/v1/*`）、多租户 API Key 与调用监控、作业单元“一图一档”电子交付档案导出、三层精细权限治理及内置交互式用户手册与反馈工单闭环。

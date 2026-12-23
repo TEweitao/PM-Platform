@@ -17,8 +17,9 @@ import { requireProjectModule, writeAuditLog, type AppContext } from '../core/co
 import { inspectPromptSecurity } from '../core/ai-guard.js';
 import { dispatchExternalNotify, formatAlertsMarkdown, summarizeProjectAlerts } from '../core/notify.js';
 import { buildDailyBriefPreview } from './daily-schedule.js';
+import { executeSyncConnector } from './external-sync.js';
 
-const VALID_TYPES = new Set<ScheduledTaskType>(['due_reminder', 'daily_brief', 'daily_chase', 'agent_prompt']);
+const VALID_TYPES = new Set<ScheduledTaskType>(['due_reminder', 'daily_brief', 'daily_chase', 'agent_prompt', 'external_sync']);
 const VALID_KINDS = new Set<ScheduledTaskKind>(['daily', 'workdays', 'weekly', 'monthly', 'once']);
 
 function safeJsonParse<T>(raw: unknown, fallback: T): T {
@@ -181,6 +182,25 @@ export async function executeScheduledTask(
       } else {
         outputPreview = `【定时只读巡检 · 本地规则摘要】\n指令：${task.prompt}\n\n${brief.markdownText}`;
         summary = '已完成本地只读巡检汇总';
+      }
+    } else if (task.taskType === 'external_sync') {
+      const connectors = await ctx.db.query<{ id: string; name: string }>(
+        'SELECT id, name FROM external_sync_connectors WHERE project_id = ? AND enabled = 1',
+        [task.projectId],
+      );
+      if (connectors.length === 0) {
+        outputPreview = '当前项目无已启用的外部同步连接器。';
+        summary = '无可执行的外部同步连接器';
+      } else {
+        const lines: string[] = [];
+        let okCount = 0;
+        for (const c of connectors) {
+          const r = await executeSyncConnector(ctx, task.projectId, c.id, scopes, { operatorId: task.ownerUserId });
+          if (r.ok) okCount += 1;
+          lines.push(`- ${c.name}: ${r.summary}`);
+        }
+        outputPreview = lines.join('\n');
+        summary = `外部同步完成：${okCount}/${connectors.length} 个连接器成功`;
       }
     }
 

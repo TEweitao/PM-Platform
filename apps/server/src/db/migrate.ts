@@ -611,6 +611,83 @@ const DDL_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_api_keys_proj ON api_keys(project_id, enabled)`,
   `CREATE INDEX IF NOT EXISTS idx_api_logs_proj_time ON api_access_logs(project_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_feedback_proj_time ON user_feedback(project_id, created_at)`,
+
+  // 37. 通用施工规划批次表（rolling 滚动计划 / baseline 基准计划）
+  `CREATE TABLE IF NOT EXISTS plan_batches (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    section_id TEXT NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    plan_type TEXT NOT NULL DEFAULT 'rolling',
+    status TEXT NOT NULL DEFAULT 'active',
+    params_json TEXT NOT NULL DEFAULT '{}',
+    unit_count INTEGER NOT NULL DEFAULT 0,
+    start_date TEXT DEFAULT '',
+    end_date TEXT DEFAULT '',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+
+  // 38. 通用施工规划明细表
+  `CREATE TABLE IF NOT EXISTS plan_items (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    batch_id TEXT NOT NULL REFERENCES plan_batches(id) ON DELETE CASCADE,
+    section_id TEXT NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
+    work_unit_id TEXT NOT NULL REFERENCES work_units(id) ON DELETE CASCADE,
+    work_unit_code TEXT DEFAULT '',
+    work_unit_name TEXT DEFAULT '',
+    difficulty_score REAL NOT NULL DEFAULT 0,
+    difficulty_level TEXT NOT NULL DEFAULT '低',
+    seq_order INTEGER NOT NULL DEFAULT 0,
+    planned_start_date TEXT DEFAULT '',
+    planned_end_date TEXT DEFAULT '',
+    planned_days INTEGER NOT NULL DEFAULT 0,
+    remark TEXT DEFAULT ''
+  )`,
+
+  // 39. 外部云表格 / Webhook 同步连接器表
+  `CREATE TABLE IF NOT EXISTS external_sync_connectors (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    section_id TEXT REFERENCES sections(id) ON DELETE SET NULL,
+    name TEXT NOT NULL,
+    connector_type TEXT NOT NULL DEFAULT 'http_json',
+    webhook_url TEXT NOT NULL,
+    encrypted_token TEXT DEFAULT '',
+    sheet_name TEXT DEFAULT '',
+    header_map_json TEXT NOT NULL DEFAULT '{}',
+    sync_target TEXT NOT NULL DEFAULT 'unit_progress',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_sync_at TEXT DEFAULT '',
+    last_status TEXT DEFAULT '',
+    last_summary TEXT DEFAULT '',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+
+  // 40. 外部同步执行日志表
+  `CREATE TABLE IF NOT EXISTS external_sync_logs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    connector_id TEXT NOT NULL,
+    connector_name TEXT DEFAULT '',
+    ok INTEGER NOT NULL DEFAULT 1,
+    rows_read INTEGER NOT NULL DEFAULT 0,
+    rows_applied INTEGER NOT NULL DEFAULT 0,
+    summary TEXT DEFAULT '',
+    error_msg TEXT DEFAULT '',
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  )`,
+
+  `CREATE INDEX IF NOT EXISTS idx_plan_batches_proj ON plan_batches(project_id, section_id, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_plan_items_batch ON plan_items(batch_id, seq_order)`,
+  `CREATE INDEX IF NOT EXISTS idx_plan_items_proj ON plan_items(project_id, work_unit_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_ext_sync_proj ON external_sync_connectors(project_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_ext_sync_logs_proj ON external_sync_logs(project_id, created_at)`,
 ];
 
 /** 幂等补齐已有数据表新增列（兼容 SQLite 与 PostgreSQL 双驱动） */
@@ -642,4 +719,8 @@ export async function runMigrations(db: DbClient): Promise<void> {
   await ensureColumn(db, 'doc_generations', 'voided_by', `TEXT NOT NULL DEFAULT ''`);
   await ensureColumn(db, 'doc_generations', 'voided_at', `TEXT NOT NULL DEFAULT ''`);
   await ensureColumn(db, 'doc_generations', 'placements_json', `TEXT NOT NULL DEFAULT '[]'`);
+  // v0.5.0 外部应用上下文透传与作业单元可选坐标列
+  await ensureColumn(db, 'external_apps', 'pass_context', `INTEGER NOT NULL DEFAULT 0`);
+  await ensureColumn(db, 'work_units', 'lng', `REAL`);
+  await ensureColumn(db, 'work_units', 'lat', `REAL`);
 }

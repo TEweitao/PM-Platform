@@ -13,10 +13,10 @@ const activeTab = ref<'brand' | 'auth' | 'storage' | 'notify' | 'ai' | 'ext' | '
 
 const configs = ref<Record<string, Record<string, unknown>> | null>(null);
 const users = ref<Array<{ id: string; username: string; displayName: string; unitName: string; isSuperAdmin: boolean; status: string }>>([]);
-const extApps = ref<Array<{ id: string; projectId: string | null; name: string; subtitle: string; url: string; openMode: 'new_tab' | 'iframe'; enabled: boolean }>>([]);
+const extApps = ref<Array<{ id: string; projectId: string | null; name: string; subtitle: string; url: string; openMode: 'new_tab' | 'iframe'; enabled: boolean; passContext?: boolean }>>([]);
 
 const newUser = reactive({ username: '', displayName: '', password: '', unitName: '', isSuperAdmin: false });
-const newExt = reactive({ name: '', subtitle: '', url: '', openMode: 'new_tab' as 'new_tab' | 'iframe', projectId: '' });
+const newExt = reactive({ name: '', subtitle: '', url: '', openMode: 'new_tab' as 'new_tab' | 'iframe', projectId: '', passContext: false });
 
 async function loadAll() {
   const [cfgRes, uRes, eRes] = await Promise.all([
@@ -78,7 +78,7 @@ async function addExtApp() {
       method: 'POST',
       body: { ...newExt, projectId: newExt.projectId || null, enabled: true },
     });
-    Object.assign(newExt, { name: '', subtitle: '', url: '', openMode: 'new_tab', projectId: '' });
+    Object.assign(newExt, { name: '', subtitle: '', url: '', openMode: 'new_tab', projectId: '', passContext: false });
     await loadAll();
     store.toast('外部扩展应用已挂载', 'ok');
   } catch (err) {
@@ -214,25 +214,27 @@ async function removeExtApp(id: string) {
 
     <!-- 外部扩展应用插槽 -->
     <div v-if="activeTab === 'ext'" style="display: grid; gap: 12px">
-      <div class="grid-12" style="gap: 8px; background: var(--fill-2); padding: 12px; border-radius: 8px">
+      <div class="grid-12" style="gap: 8px; background: var(--fill-2); padding: 12px; border-radius: 8px; align-items: center">
         <div class="col-3"><input v-model="newExt.name" class="input" placeholder="应用名称，如 BIM 看板" /></div>
-        <div class="col-5"><input v-model="newExt.url" class="input" placeholder="https://..." /></div>
+        <div class="col-4"><input v-model="newExt.url" class="input" placeholder="https://..." /></div>
         <div class="col-2">
           <select v-model="newExt.openMode" class="select">
             <option value="new_tab">新标签打开</option>
             <option value="iframe">弹窗内嵌</option>
           </select>
         </div>
-        <div class="col-2"><button class="btn btn-primary" style="width: 100%" @click="addExtApp">添加入口</button></div>
+        <div class="col-2"><label style="font-size: 12px"><input v-model="newExt.passContext" type="checkbox" /> 透传项目上下文</label></div>
+        <div class="col-1"><button class="btn btn-primary btn-sm" style="width: 100%" @click="addExtApp">添加</button></div>
       </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>名称</th><th>地址</th><th>方式</th><th>操作</th></tr></thead>
+          <thead><tr><th>名称</th><th>地址</th><th>方式</th><th>上下文透传</th><th>操作</th></tr></thead>
           <tbody>
             <tr v-for="e in extApps" :key="e.id">
               <td>{{ e.name }}</td>
               <td>{{ e.url }}</td>
               <td>{{ e.openMode }}</td>
+              <td><span class="tag" :class="e.passContext ? 'tag-ok' : 'tag-info'">{{ e.passContext ? '已开启' : '关闭' }}</span></td>
               <td><button class="btn btn-sm btn-danger" @click="removeExtApp(e.id)">删除</button></td>
             </tr>
           </tbody>

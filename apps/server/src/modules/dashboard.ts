@@ -33,6 +33,7 @@ import { checkUserRateLimit, inspectPromptSecurity } from '../core/ai-guard.js';
 import { collectProjectAlerts } from '../core/notify.js';
 import { executeWidgetQuery } from './dashboard-query.js';
 import { computeSectionPrepayMap } from './settlement.js';
+import { computeScheduleCurve } from './planning.js';
 
 export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): void {
   /** 获取项目下全部总览视图与预设组件目录 */
@@ -153,7 +154,7 @@ export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): 
     const completedStages = settings.stageConfig?.completedStages || ['已完工', '已验收', '已竣工', '已结算'];
     const rates = settings.settlementRates || { advanceRate: 0.3, progressPayRate: 0.7, deductionRate: 0.5 };
 
-    const [allSections, allUnits, allBaselines, allMonths, allMilestones, alerts, prepayMap] = await Promise.all([
+    const [allSections, allUnits, allBaselines, allMonths, allMilestones, alerts, prepayMap, scheduleCurve] = await Promise.all([
       ctx.db.query<Record<string, unknown>>('SELECT * FROM sections WHERE project_id = ? ORDER BY code ASC', [projectId]),
       ctx.db.query<Record<string, unknown>>('SELECT * FROM work_units WHERE project_id = ?', [projectId]),
       ctx.db.query<Record<string, unknown>>(
@@ -168,6 +169,7 @@ export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): 
       ctx.db.query<Record<string, unknown>>('SELECT * FROM milestones WHERE project_id = ?', [projectId]),
       collectProjectAlerts(ctx.db, projectId, auth.access.sectionScopes),
       computeSectionPrepayMap(ctx, projectId, rates, auth.access.sectionScopes),
+      computeScheduleCurve(ctx, projectId, auth.access.sectionScopes),
     ]);
 
     const sections = allSections.filter((s) => ctx.rbac.isSectionAllowed(auth.access, String(s.id)));
@@ -295,6 +297,7 @@ export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): 
         regionDistribution: Array.from(regionMap.entries()).map(([label, value]) => ({ label, value })),
         monthlyTrend: Array.from(monthAgg.entries()).map(([month, v]) => ({ month, ...v })),
         unitGantt,
+        scheduleCurve,
         milestones,
         alerts,
       },
