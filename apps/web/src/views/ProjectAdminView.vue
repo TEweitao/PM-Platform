@@ -10,6 +10,9 @@ import {
   AGENT_WRITABLE_KINDS,
   ALL_MODULE_KEYS,
   PROJECT_ROLE_LABELS,
+  WATERMARK_ICON_OPTIONS,
+  WATERMARK_STYLE_PRESETS,
+  createDefaultPhotoWatermarkConfig,
   createDefaultProjectAgentConfig,
   type ModuleKey,
   type ProjectRoleCode,
@@ -18,13 +21,26 @@ import {
 import { apiRequest } from '../api/client';
 import { useAppStore } from '../stores/app';
 import FieldConfigEditor from '../components/FieldConfigEditor.vue';
+import { compressLogoToDataUrl, generateWatermarkPreviewDataUrl } from '../utils/photo-watermark';
 
 const route = useRoute();
 const store = useAppStore();
 const projectId = computed(() => String(route.params.projectId));
 
-const activeTab = ref<'settings' | 'agent' | 'members' | 'rbac' | 'clauses' | 'health'>('settings');
+const activeTab = ref<'settings' | 'agent' | 'watermark' | 'members' | 'rbac' | 'clauses' | 'health'>('settings');
 const settingsDraft = ref<ProjectSettings | null>(null);
+const wmPreviewUrl = ref('');
+const wmFieldLabels: Array<{ key: keyof NonNullable<ProjectSettings['watermark']>['fields']; label: string }> = [
+  { key: 'projectName', label: '项目名称' },
+  { key: 'projectCode', label: '项目编号' },
+  { key: 'datetime', label: '日期时间' },
+  { key: 'unit', label: '作业单元' },
+  { key: 'section', label: '所属标段' },
+  { key: 'stage', label: '当前阶段' },
+  { key: 'person', label: '拍摄人员' },
+  { key: 'gps', label: '定位坐标' },
+  { key: 'remark', label: '现场备注' },
+];
 const members = ref<Array<{ id: string; userId: string; username: string; displayName: string; roleCode: ProjectRoleCode; sectionScopes: string[] }>>([]);
 const allUsers = ref<Array<{ id: string; username: string; displayName: string }>>([]);
 const sections = ref<Array<{ id: string; code: string; name: string }>>([]);
@@ -46,6 +62,9 @@ async function loadAll() {
     if (!settingsDraft.value.agent) {
       settingsDraft.value.agent = createDefaultProjectAgentConfig();
     }
+    if (!settingsDraft.value.watermark) {
+      settingsDraft.value.watermark = createDefaultPhotoWatermarkConfig();
+    }
   }
   const [mRes, uRes, sRes, pRes, cRes, hRes] = await Promise.all([
     apiRequest<typeof members.value>(`/api/v1/projects/${projectId.value}/members`),
@@ -65,6 +84,46 @@ async function loadAll() {
 
 onMounted(loadAll);
 watch(projectId, loadAll);
+
+async function refreshWmPreview() {
+  if (!settingsDraft.value?.watermark) return;
+  const unitPairs = (settingsDraft.value.unitFields || [])
+    .filter((f) => settingsDraft.value!.watermark!.extraFieldKeys.includes(f.key))
+    .map((f) => ({ key: f.label, val: `示例${f.label}` }));
+  wmPreviewUrl.value = await generateWatermarkPreviewDataUrl(settingsDraft.value.watermark, {
+    projectName: store.currentProject?.name || '示例工程项目',
+    projectCode: store.currentProject?.code || 'PRJ-2026-01',
+    sectionName: '标段 A',
+    unitCode: 'U-001',
+    unitName: `示例${settingsDraft.value.unitLabel || '作业单元'}`,
+    stage: settingsDraft.value.stageConfig?.stages?.[2] || '施工中',
+    person: store.user?.displayName || '巡检员',
+    gps: '23.1291°N, 113.2644°E',
+    remark: '现场工序检查正常',
+    extraPairs: unitPairs,
+  });
+}
+
+watch(
+  () => [activeTab.value, settingsDraft.value?.watermark],
+  () => {
+    if (activeTab.value === 'watermark') {
+      refreshWmPreview();
+    }
+  },
+  { deep: true },
+);
+
+async function onWmLogoChange(e: Event) {
+  const file = (e.target as HTMLInputElement).files?.[0];
+  if (!file || !settingsDraft.value?.watermark) return;
+  try {
+    settingsDraft.value.watermark.customLogoDataUrl = await compressLogoToDataUrl(file);
+    store.toast('Logo 已压缩加载，点击保存水印配置生效', 'ok');
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  }
+}
 
 async function saveSettings() {
   if (!settingsDraft.value) return;
@@ -112,6 +171,7 @@ async function addClause() {
     <div class="tabs">
       <button class="tab-btn" :class="{ active: activeTab === 'settings' }" @click="activeTab = 'settings'">字段与规则配置</button>
       <button class="tab-btn" :class="{ active: activeTab === 'agent' }" @click="activeTab = 'agent'">🤖 Agent 业务配置</button>
+      <button class="tab-btn" :class="{ active: activeTab === 'watermark' }" @click="activeTab = 'watermark'">📷 照片水印配置</button>
       <button class="tab-btn" :class="{ active: activeTab === 'members' }" @click="activeTab = 'members'">成员与标段授权</button>
       <button class="tab-btn" :class="{ active: activeTab === 'rbac' }" @click="activeTab = 'rbac'">角色权限矩阵</button>
       <button class="tab-btn" :class="{ active: activeTab === 'clauses' }" @click="activeTab = 'clauses'">合同条款库</button>
@@ -184,6 +244,151 @@ async function addClause() {
 
       <div style="display: flex; justify-content: flex-end">
         <button class="btn btn-primary" @click="saveSettings">保存项目 Agent 配置</button>
+      </div>
+    </div>
+
+    <!-- 1.8 现场照片工程水印配置 -->
+    <div v-else-if="activeTab === 'watermark' && settingsDraft?.watermark" class="grid-12" style="gap: 16px">
+      <div class="col-7" style="display: grid; gap: 12px">
+        <div class="card" style="background: var(--fill-2); display: flex; flex-wrap: wrap; gap: 18px; align-items: center">
+          <label style="font-weight: 600"><input v-model="settingsDraft.watermark.enabled" type="checkbox" /> 启用上传照片自动压印工程水印</label>
+          <label><input v-model="settingsDraft.watermark.showStamp" type="checkbox" /> 叠加核验红章</label>
+          <label><input v-model="settingsDraft.watermark.antiFake" type="checkbox" /> 叠加防伪短码</label>
+        </div>
+
+        <div>
+          <label class="field-label">水印样式预设（5 套通用工程牌）</label>
+          <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px">
+            <label
+              v-for="preset in WATERMARK_STYLE_PRESETS"
+              :key="preset.id"
+              class="card"
+              style="padding: 10px; cursor: pointer; font-size: 12px"
+              :style="settingsDraft.watermark.style === preset.id ? 'border-color: var(--brand); background: var(--brand-weak-2)' : ''"
+            >
+              <div style="display: flex; align-items: center; gap: 6px; font-weight: 600">
+                <input v-model="settingsDraft.watermark.style" type="radio" :value="preset.id" />
+                <span>{{ preset.name }}</span>
+              </div>
+              <div style="color: var(--muted); margin-top: 4px">{{ preset.desc }}</div>
+            </label>
+          </div>
+        </div>
+
+        <div class="grid-12" style="gap: 10px">
+          <div class="col-4">
+            <label class="field-label">工程图标</label>
+            <select v-model="settingsDraft.watermark.icon" class="select">
+              <option v-for="ic in WATERMARK_ICON_OPTIONS" :key="ic.id" :value="ic.id">{{ ic.emoji }} {{ ic.label }}</option>
+            </select>
+          </div>
+          <div class="col-4">
+            <label class="field-label">摆放位置</label>
+            <select v-model="settingsDraft.watermark.position" class="select">
+              <option value="bl">左下角</option>
+              <option value="br">右下角</option>
+              <option value="tl">左上角</option>
+              <option value="tr">右上角</option>
+            </select>
+          </div>
+          <div class="col-4">
+            <label class="field-label">尺寸档位</label>
+            <select v-model="settingsDraft.watermark.size" class="select">
+              <option value="sm">紧凑 (小)</option>
+              <option value="md">标准 (中)</option>
+              <option value="lg">醒目 (大)</option>
+            </select>
+          </div>
+          <div class="col-6">
+            <label class="field-label">覆盖显示标题（留空取项目名）</label>
+            <input v-model="settingsDraft.watermark.titleOverride" class="input" maxlength="32" />
+          </div>
+          <div class="col-6">
+            <label class="field-label">覆盖显示编号（留空取项目编码）</label>
+            <input v-model="settingsDraft.watermark.codeOverride" class="input" maxlength="32" />
+          </div>
+          <div class="col-6">
+            <label class="field-label">底板不透明度：{{ settingsDraft.watermark.opacity }}%</label>
+            <input v-model.number="settingsDraft.watermark.opacity" type="range" min="35" max="95" style="width: 100%" />
+          </div>
+          <div class="col-6">
+            <label class="field-label">核验红章文案</label>
+            <input v-model="settingsDraft.watermark.stampText" class="input" maxlength="12" />
+          </div>
+        </div>
+
+        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap">
+          <label class="btn btn-sm" style="cursor: pointer">
+            上传自定义 Logo（自动压缩）
+            <input type="file" accept="image/png,image/jpeg,image/webp" style="display: none" @change="onWmLogoChange" />
+          </label>
+          <button
+            v-if="settingsDraft.watermark.customLogoDataUrl"
+            type="button"
+            class="btn btn-sm btn-danger"
+            @click="settingsDraft.watermark.customLogoDataUrl = ''"
+          >
+            清除 Logo
+          </button>
+        </div>
+
+        <div class="card" style="background: var(--fill-2); display: grid; gap: 8px">
+          <div style="font-size: 13px; font-weight: 600">展示字段开关</div>
+          <div style="display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px">
+            <label v-for="fl in wmFieldLabels" :key="fl.key">
+              <input v-model="settingsDraft.watermark.fields[fl.key]" type="checkbox" /> {{ fl.label }}
+            </label>
+          </div>
+          <template v-if="(settingsDraft.unitFields || []).length > 0">
+            <div style="font-size: 12px; font-weight: 600; margin-top: 6px">动态绑定{{ settingsDraft.unitLabel }}自定义字段</div>
+            <div style="display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px">
+              <label v-for="uf in settingsDraft.unitFields" :key="uf.key">
+                <input v-model="settingsDraft.watermark.extraFieldKeys" type="checkbox" :value="uf.key" /> {{ uf.label }}
+              </label>
+            </div>
+          </template>
+        </div>
+
+        <div class="card" style="background: var(--fill-2); display: grid; gap: 8px">
+          <div style="display: flex; justify-content: space-between; align-items: center">
+            <strong style="font-size: 13px">固定自定义键值（最多 6 条）</strong>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="settingsDraft.watermark.customFields.length >= 6"
+              @click="settingsDraft.watermark.customFields.push({ key: '', val: '' })"
+            >
+              + 添加
+            </button>
+          </div>
+          <div v-for="(cf, idx) in settingsDraft.watermark.customFields" :key="idx" style="display: flex; gap: 8px">
+            <input v-model="cf.key" class="input" placeholder="字段名" maxlength="16" style="max-width: 140px" />
+            <input v-model="cf.val" class="input" placeholder="固定内容" maxlength="40" />
+            <button type="button" class="btn btn-sm btn-danger" @click="settingsDraft.watermark.customFields.splice(idx, 1)">删</button>
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: flex-end">
+          <button class="btn btn-primary" @click="saveSettings">💾 保存水印配置</button>
+        </div>
+      </div>
+
+      <div class="col-5">
+        <div class="card" style="position: sticky; top: 72px; background: var(--fill-2)">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px">
+            <strong style="font-size: 13px">实时效果预览</strong>
+            <button type="button" class="btn btn-sm" @click="refreshWmPreview">刷新</button>
+          </div>
+          <img
+            v-if="wmPreviewUrl"
+            :src="wmPreviewUrl"
+            alt="水印预览"
+            style="width: 100%; border-radius: 6px; border: 1px solid var(--line)"
+          />
+          <div style="font-size: 12px; color: var(--muted); margin-top: 8px">
+            提示：在「施工进度」上传现场照片时，如开启自动水印，将按本配置实时压印到图片并随原图归档。
+          </div>
+        </div>
       </div>
     </div>
 

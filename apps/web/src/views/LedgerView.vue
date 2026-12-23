@@ -5,7 +5,8 @@
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { apiRequest } from '../api/client';
+import type { ChangeAssessResult } from '@pmp/shared';
+import { apiRequest, apiUpload, authorizedUrl } from '../api/client';
 import { useAppStore } from '../stores/app';
 
 const LEDGER_TYPES = [
@@ -46,7 +47,17 @@ const form = reactive({
   clauseNo: '',
   facts: '',
   requirement: '',
+  penaltyStandard: '',
+  notifySectionIds: [] as string[],
 });
+
+// 台账附件管理
+const ledgerAttachments = ref<Array<{ id: string; file_name: string; file_size: number; created_at: string }>>([]);
+
+// 工程变更造价自动测算
+const assessItems = ref<Array<{ boqCode: string; name: string; unit: string; unitPrice: number; deltaQty: number }>>([]);
+const assessResult = ref<ChangeAssessResult | null>(null);
+const assessing = ref(false);
 
 async function loadData() {
   const [list, secs, cls] = await Promise.all([
@@ -77,12 +88,95 @@ function openCreate() {
     dueDate: '',
     amount: 0,
     workUnitCode: '',
-    noticeType: '监理通知书',
+    noticeType: activeType.value === 'supervision' ? '巡视记录' : '监理通知书',
     clauseNo: '',
     facts: '',
     requirement: '',
+    penaltyStandard: '',
+    notifySectionIds: [],
   });
+  ledgerAttachments.value = [];
+  assessItems.value = [{ boqCode: '', name: '', unit: '项', unitPrice: 0, deltaQty: 1 }];
+  assessResult.value = null;
   showDrawer.value = true;
+}
+
+async function loadLedgerAttachments(recordId: string) {
+  if (!recordId) {
+    ledgerAttachments.value = [];
+    return;
+  }
+  try {
+    ledgerAttachments.value = await apiRequest<typeof ledgerAttachments.value>(
+      `/api/v1/projects/${projectId.value}/attachments?bizType=ledger&bizId=${encodeURIComponent(recordId)}`,
+    );
+  } catch {
+    ledgerAttachments.value = [];
+  }
+}
+
+async function uploadLedgerAttachment(e: Event) {
+  const file = (e.target as HTMLInputElement).files?.[0];
+  if (!file || !form.id) return;
+  try {
+    await apiUpload(
+      `/api/v1/projects/${projectId.value}/attachments?bizType=ledger&bizId=${encodeURIComponent(form.id)}`,
+      file,
+    );
+    await loadLedgerAttachments(form.id);
+    store.toast('台账附件已上传', 'ok');
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  }
+}
+
+async function deleteLedgerAttachment(attachId: string) {
+  if (!form.id) return;
+  try {
+    await apiRequest(`/api/v1/projects/${projectId.value}/attachments/${attachId}`, { method: 'DELETE' });
+    await loadLedgerAttachments(form.id);
+    store.toast('附件已删除', 'ok');
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  }
+}
+
+function onClauseChange() {
+  const hit = clauses.value.find((c) => c.clause_no === form.clauseNo);
+  if (hit) {
+    if (!form.facts) form.facts = hit.content;
+    if (!form.penaltyStandard && hit.penalty_standard) form.penaltyStandard = hit.penalty_standard;
+  }
+}
+
+function toggleNotifySection(secId: string) {
+  const idx = form.notifySectionIds.indexOf(secId);
+  if (idx >= 0) form.notifySectionIds.splice(idx, 1);
+  else form.notifySectionIds.push(secId);
+}
+
+async function runChangeAssess() {
+  if (!assessItems.value.length) return;
+  assessing.value = true;
+  try {
+    const res = await apiRequest<ChangeAssessResult>(
+      `/api/v1/projects/${projectId.value}/ledgers/changes/assess`,
+      {
+        method: 'POST',
+        body: {
+          sectionId: form.sectionId || undefined,
+          items: assessItems.value,
+        },
+      },
+    );
+    assessResult.value = res;
+    form.amount = res.netAmount;
+    store.toast(`测算完成：净增减 ¥${res.netAmount.toLocaleString('zh-CN')}，已回填金额`, 'ok');
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  } finally {
+    assessing.value = false;
+  }
 }
 
 function openEdit(r: Record<string, unknown>) {
@@ -101,8 +195,20 @@ function openEdit(r: Record<string, unknown>) {
     clauseNo: String(p.clauseNo || ''),
     facts: String(p.facts || ''),
     requirement: String(p.requirement || ''),
+    penaltyStandard: String(p.penaltyStandard || ''),
+    notifySectionIds: Array.isArray(p.notifySectionIds) ? p.notifySectionIds.map(String) : [],
   });
+  assessItems.value = Array.isArray(p.assessItems) && p.assessItems.length
+    ? (p.assessItems as typeof assessItems.value)
+    : [{ boqCode: '', name: '', unit: '项', unitPrice: 0, deltaQty: 1 }];
+  assessResult.value = null;
+  loadLedgerAttachments(String(r.id));
   showDrawer.value = true;
+}
+
+function isNoticeRecord(r: Record<string, unknown>): boolean {
+  const nt = String((r.payload as Record<string, unknown> | undefined)?.noticeType || '监理通知书');
+  return nt.includes('通知');
 }
 
 async function saveRecord() {
@@ -124,6 +230,12 @@ async function saveRecord() {
           clauseNo: form.clauseNo,
           facts: form.facts,
           requirement: form.requirement,
+          penaltyStandard: form.penaltyStandard,
+          notifySectionIds: form.notifySectionIds,
+          notifySectionNames: sections.value
+            .filter((s) => form.notifySectionIds.includes(s.id))
+            .map((s) => `${s.code} ${s.name}`),
+          assessItems: activeType.value === 'changes' ? assessItems.value : undefined,
         },
       },
     });
@@ -209,7 +321,7 @@ function openDocCenter(id: string) {
               <td style="display: flex; gap: 6px">
                 <button class="btn btn-sm" @click="openEdit(r)">编辑</button>
                 <button class="btn btn-sm" @click="openDocCenter(String(r.id))">生成文档</button>
-                <button v-if="activeType === 'supervision'" class="btn btn-sm btn-primary" @click="openNoticePrint(String(r.id))">
+                <button v-if="activeType === 'supervision' && isNoticeRecord(r)" class="btn btn-sm btn-primary" @click="openNoticePrint(String(r.id))">
                   打印A4通知书
                 </button>
                 <template v-if="activeType === 'changes' && r.status === '待审批' && store.canWrite('ledger')">
@@ -249,22 +361,100 @@ function openDocCenter(id: string) {
 
           <template v-if="activeType === 'supervision'">
             <div>
-              <label class="field-label">通知书类型</label>
+              <label class="field-label">记录类型（三档自适应表单）</label>
               <select v-model="form.noticeType" class="select">
-                <option value="监理通知书">监理通知书</option>
-                <option value="违约通知书">违约通知书</option>
+                <option value="旁站记录">旁站记录（纯记录）</option>
+                <option value="巡视记录">巡视记录（纯记录）</option>
+                <option value="验收记录">验收记录（纯记录）</option>
+                <option value="监理通知书">监理通知书（可多标段联合）</option>
+                <option value="违约通知书">违约通知书（关联违约条款）</option>
               </select>
             </div>
-            <div v-if="clauses.length > 0">
-              <label class="field-label">引用合同/违约条款</label>
-              <select v-model="form.clauseNo" class="select">
-                <option value="">不引用</option>
-                <option v-for="c in clauses" :key="c.id" :value="c.clause_no">{{ c.clause_no }} {{ c.title }}</option>
-              </select>
+
+            <div v-if="form.noticeType === '监理通知书' && sections.length > 0">
+              <label class="field-label">联合通知标段范围（胶囊多选）</label>
+              <div style="display: flex; flex-wrap: wrap; gap: 6px">
+                <button
+                  v-for="s in sections"
+                  :key="s.id"
+                  type="button"
+                  class="btn btn-sm"
+                  :class="form.notifySectionIds.includes(s.id) ? 'btn-primary' : ''"
+                  @click="toggleNotifySection(s.id)"
+                >
+                  {{ s.code }} {{ s.name }}
+                </button>
+              </div>
             </div>
-            <div><label class="field-label">检查事实描述</label><textarea v-model="form.facts" class="textarea" rows="3" /></div>
-            <div><label class="field-label">整改要求</label><textarea v-model="form.requirement" class="textarea" rows="3" /></div>
+
+            <template v-if="form.noticeType === '违约通知书'">
+              <div v-if="clauses.length > 0">
+                <label class="field-label">依据违约条款（选择自动带出情形与标准）</label>
+                <select v-model="form.clauseNo" class="select" @change="onClauseChange">
+                  <option value="">不引用</option>
+                  <option v-for="c in clauses" :key="c.id" :value="c.clause_no">{{ c.clause_no }} {{ c.title }}</option>
+                </select>
+              </div>
+              <div><label class="field-label">违约金标准</label><input v-model="form.penaltyStandard" class="input" placeholder="如：按合同约定扣减" /></div>
+            </template>
+
+            <div><label class="field-label">{{ form.noticeType === '违约通知书' ? '违约事实与情形' : '现场情况/检查记录' }}</label><textarea v-model="form.facts" class="textarea" rows="3" /></div>
+            <div v-if="form.noticeType.includes('通知')"><label class="field-label">整改及履约要求</label><textarea v-model="form.requirement" class="textarea" rows="3" /></div>
           </template>
+
+          <template v-if="activeType === 'changes'">
+            <div class="card" style="background: var(--fill-2); display: grid; gap: 8px; padding: 12px">
+              <div style="display: flex; justify-content: space-between; align-items: center">
+                <strong style="font-size: 13px">🧮 变更造价前置自动测算</strong>
+                <div style="display: flex; gap: 6px">
+                  <button type="button" class="btn btn-sm" @click="assessItems.push({ boqCode: '', name: '', unit: '项', unitPrice: 0, deltaQty: 1 })">+ 加行</button>
+                  <button type="button" class="btn btn-sm btn-primary" :disabled="assessing" @click="runChangeAssess">
+                    {{ assessing ? '测算中...' : '计算并回填' }}
+                  </button>
+                </div>
+              </div>
+              <div v-for="(it, idx) in assessItems" :key="idx" style="display: grid; grid-template-columns: 1fr 1fr 0.7fr 0.7fr auto; gap: 6px">
+                <input v-model="it.boqCode" class="input" placeholder="清单编码" />
+                <input v-model="it.name" class="input" placeholder="项名称" />
+                <input v-model.number="it.unitPrice" type="number" class="input" placeholder="单价" />
+                <input v-model.number="it.deltaQty" type="number" class="input" placeholder="增减量" />
+                <button type="button" class="btn btn-sm btn-danger" @click="assessItems.splice(idx, 1)">删</button>
+              </div>
+              <div v-if="assessResult" style="font-size: 12px; display: grid; gap: 4px">
+                <div>
+                  增项：<strong>¥{{ assessResult.addAmount.toLocaleString('zh-CN') }}</strong> ·
+                  减项：<strong>¥{{ assessResult.deductAmount.toLocaleString('zh-CN') }}</strong> ·
+                  净额：<strong style="color: var(--brand)">¥{{ assessResult.netAmount.toLocaleString('zh-CN') }}</strong>
+                  <span v-if="assessResult.sectionContractAmount > 0">（占标段合同 {{ assessResult.contractImpactPct }}%）</span>
+                  <span v-if="assessResult.isMajorChange" class="tag tag-err" style="margin-left: 6px">重大变更</span>
+                </div>
+                <div v-for="(w, wi) in assessResult.warnings" :key="wi" style="color: var(--warn)">⚠️ {{ w }}</div>
+              </div>
+            </div>
+          </template>
+
+          <div class="card" style="background: var(--fill-2); display: grid; gap: 8px; padding: 12px">
+            <div style="display: flex; justify-content: space-between; align-items: center">
+              <strong style="font-size: 13px">📎 台账附件 ({{ ledgerAttachments.length }})</strong>
+              <label v-if="form.id && store.canWrite('progress')" class="btn btn-sm btn-primary" style="cursor: pointer">
+                上传附件
+                <input type="file" style="display: none" @change="uploadLedgerAttachment" />
+              </label>
+            </div>
+            <div v-if="!form.id" style="font-size: 12px; color: var(--muted)">请先保存本条台账记录，再上传关联附件。</div>
+            <div v-else-if="ledgerAttachments.length === 0" style="font-size: 12px; color: var(--muted)">暂无附件</div>
+            <div
+              v-for="att in ledgerAttachments"
+              :key="att.id"
+              style="display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; background: var(--card); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line)"
+            >
+              <span>📄 {{ att.file_name }}</span>
+              <span style="display: flex; gap: 6px">
+                <a class="btn btn-sm" :href="authorizedUrl(`/api/v1/projects/${projectId}/attachments/${att.id}/download`)" target="_blank">下载</a>
+                <button v-if="store.canWrite('progress')" type="button" class="btn btn-sm btn-danger" @click="deleteLedgerAttachment(att.id)">删</button>
+              </span>
+            </div>
+          </div>
         </div>
         <div class="drawer-foot">
           <button class="btn" @click="showDrawer = false">取消</button>

@@ -6,7 +6,12 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import * as XLSX from 'xlsx';
-import { computeSettlementPayment, round2, toSafeNumber, type SettlementRates } from '@pmp/shared';
+import {
+  round2,
+  toSafeNumber,
+  type SettlementRates,
+  type SettlementVerifyReport,
+} from '@pmp/shared';
 import { apiRequest } from '../api/client';
 import { useAppStore } from '../stores/app';
 
@@ -25,14 +30,31 @@ const estimates = ref<Array<Record<string, unknown>>>([]);
 // 核验入账表单
 const verifyForm = reactive({ sectionId: '', month: new Date().toISOString().slice(0, 7), allowance: 0, remark: '' });
 const parsedItems = ref<
-  Array<{ workUnitCode: string; boqCode: string; boqName: string; spec: string; unit: string; unitPrice: number; quantity: number; amount: number }>
+  Array<{
+    workUnitCode: string;
+    boqCode: string;
+    boqName: string;
+    spec: string;
+    unit: string;
+    unitPrice: number;
+    quantity: number;
+    amount: number;
+    declaredAmount?: number;
+  }>
 >([]);
+const verifyReport = ref<SettlementVerifyReport | null>(null);
+const verifying = ref(false);
+const onlyErrors = ref(false);
 const committing = ref(false);
 
-const previewCalc = computed(() => {
-  const qtyAmount = round2(parsedItems.value.reduce((s, x) => s + x.amount, 0));
-  const balance = prepayMap.value[verifyForm.sectionId]?.balance ?? 0;
-  return computeSettlementPayment(qtyAmount, verifyForm.allowance, balance, rates.value);
+const displayedVerifyRows = computed(() => {
+  if (!verifyReport.value) return [];
+  return onlyErrors.value ? verifyReport.value.rows.filter((r) => r.status !== 'ok') : verifyReport.value.rows;
+});
+
+const canCommitVerify = computed(() => {
+  if (!verifyReport.value || parsedItems.value.length === 0) return false;
+  return verifyReport.value.errorCount === 0 && !verifyReport.value.duplicateMonth;
 });
 
 async function loadData() {
@@ -54,6 +76,36 @@ async function loadData() {
 onMounted(loadData);
 watch(projectId, loadData);
 
+async function runServerVerify() {
+  if (!verifyForm.sectionId || !parsedItems.value.length) {
+    verifyReport.value = null;
+    return;
+  }
+  verifying.value = true;
+  try {
+    verifyReport.value = await apiRequest<SettlementVerifyReport>(
+      `/api/v1/projects/${projectId.value}/settlement/verify`,
+      {
+        method: 'POST',
+        body: {
+          sectionId: verifyForm.sectionId,
+          month: verifyForm.month,
+          allowance: verifyForm.allowance,
+          items: parsedItems.value,
+        },
+      },
+    );
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  } finally {
+    verifying.value = false;
+  }
+}
+
+watch(() => [verifyForm.sectionId, verifyForm.month, verifyForm.allowance], () => {
+  if (parsedItems.value.length > 0) runServerVerify();
+});
+
 async function onExcelUpload(e: Event) {
   const file = (e.target as HTMLInputElement).files?.[0];
   if (!file) return;
@@ -63,21 +115,43 @@ async function onExcelUpload(e: Event) {
   parsedItems.value = rows.map((r) => {
     const unitPrice = round2(toSafeNumber(r['单价'] ?? r['审定单价'] ?? r['unitPrice']));
     const quantity = toSafeNumber(r['数量'] ?? r['工程量'] ?? r['quantity']);
+    const rawAmt = r['合价'] ?? r['金额'] ?? r['declaredAmount'];
+    const declaredAmount = rawAmt !== '' && rawAmt !== undefined ? round2(toSafeNumber(rawAmt)) : undefined;
     return {
-      workUnitCode: String(r['单元编码'] ?? r['作业单元编码'] ?? r['workUnitCode'] ?? ''),
-      boqCode: String(r['清单编码'] ?? r['boqCode'] ?? ''),
-      boqName: String(r['清单名称'] ?? r['项目名称'] ?? r['boqName'] ?? ''),
-      spec: String(r['规格'] ?? r['spec'] ?? ''),
-      unit: String(r['单位'] ?? r['unit'] ?? ''),
+      workUnitCode: String(r['单元编码'] ?? r['作业单元编码'] ?? r['workUnitCode'] ?? '').trim(),
+      boqCode: String(r['清单编码'] ?? r['boqCode'] ?? '').trim(),
+      boqName: String(r['清单名称'] ?? r['项目名称'] ?? r['boqName'] ?? '').trim(),
+      spec: String(r['规格'] ?? r['spec'] ?? '').trim(),
+      unit: String(r['单位'] ?? r['unit'] ?? '').trim(),
       unitPrice,
       quantity,
       amount: round2(unitPrice * quantity),
+      declaredAmount,
     };
   });
+  await runServerVerify();
+}
+
+function exportLedgerCsv() {
+  const headers = ['月份', '标段编码', '标段名称', '核定产值', '应付进度款', '预付抵扣', '实付金额', '状态'];
+  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [
+    headers.map(esc).join(','),
+    ...list.value.map((m) =>
+      [m.month, m.section_code, m.section_name, m.output_value, m.payable_amount, m.advance_deduction, m.actual_pay, m.status]
+        .map(esc)
+        .join(','),
+    ),
+  ];
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'settlement_ledger.csv';
+  a.click();
 }
 
 async function commitSettlement() {
-  if (!verifyForm.sectionId || !parsedItems.value.length) return;
+  if (!verifyForm.sectionId || !parsedItems.value.length || !canCommitVerify.value) return;
   committing.value = true;
   try {
     const res = await apiRequest<{ outputValue: number; actualPay: number }>(
@@ -94,6 +168,7 @@ async function commitSettlement() {
       },
     );
     parsedItems.value = [];
+    verifyReport.value = null;
     await loadData();
     activeTab.value = 'ledger';
     store.toast(`入账成功：核定产值 ¥${res.outputValue.toLocaleString()}，实付 ¥${res.actualPay.toLocaleString()}`, 'ok');
@@ -113,6 +188,9 @@ async function commitSettlement() {
         <div style="font-size: 12px; color: var(--muted)">
           当前项目口径：预付款 {{ Math.round(rates.advanceRate * 100) }}% · 进度款 {{ Math.round(rates.progressPayRate * 100) }}% · 预付抵扣 {{ Math.round(rates.deductionRate * 100) }}%
         </div>
+      </div>
+      <div style="display: flex; gap: 8px">
+        <button class="btn btn-sm" @click="exportLedgerCsv">⬇ 导出结算台账 CSV</button>
       </div>
     </div>
 
@@ -195,21 +273,56 @@ async function commitSettlement() {
       </div>
 
       <div>
-        <label class="field-label">上传月结明细 Excel（支持列：单元编码、清单编码、清单名称、单位、单价、数量）</label>
+        <label class="field-label">上传月结明细 Excel（支持列：单元编码、清单编码、清单名称、规格、单位、单价、数量、合价）</label>
         <input type="file" accept=".xlsx,.xls,.csv" class="input" @change="onExcelUpload" />
       </div>
 
-      <div v-if="parsedItems.length > 0" class="card" style="background: var(--brand-weak-2)">
-        <div style="display: flex; flex-wrap: wrap; gap: 18px; justify-content: space-between; align-items: center">
-          <div style="font-size: 13px">
-            已解析 <strong>{{ parsedItems.length }}</strong> 行 · 核定产值：<strong>¥{{ previewCalc.outputValue.toLocaleString() }}</strong> ·
-            进度款：<strong>¥{{ previewCalc.payableAmount.toLocaleString() }}</strong> ·
-            预付抵扣：<strong>¥{{ previewCalc.advanceDeduction.toLocaleString() }}</strong> ·
-            预计实付：<strong style="color: var(--brand)">¥{{ previewCalc.actualPay.toLocaleString() }}</strong>
+      <div v-if="verifying" style="font-size: 13px; color: var(--muted)">正在服务端逐项核验单价、合价、单元归属与防重结算…</div>
+
+      <div v-if="verifyReport" class="card" style="background: var(--brand-weak-2); display: grid; gap: 12px">
+        <div style="display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center">
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px">
+            <span class="tag tag-ok">通过 {{ verifyReport.okCount }}</span>
+            <span class="tag tag-warn">警告 {{ verifyReport.warningCount }}</span>
+            <span class="tag" :class="verifyReport.errorCount > 0 ? 'tag-err' : ''">错误 {{ verifyReport.errorCount }}</span>
+            <span v-if="verifyReport.duplicateMonth" class="tag tag-err">该标段该月份已入账，禁止重复提交</span>
+            <label style="font-size: 12px; margin-left: 6px"><input v-model="onlyErrors" type="checkbox" /> 仅看异常行</label>
           </div>
-          <button class="btn btn-primary" :disabled="committing" @click="commitSettlement">
-            {{ committing ? '正在服务端核验入账...' : '确认核验并入账' }}
+          <button class="btn btn-primary" :disabled="committing || !canCommitVerify" @click="commitSettlement">
+            {{ committing ? '正在服务端入账...' : canCommitVerify ? '核验通过 · 确认入账' : '存在错误，已拦截入账' }}
           </button>
+        </div>
+
+        <div style="font-size: 13px">
+          共 <strong>{{ verifyReport.totalRows }}</strong> 行 ·
+          核定产值：<strong>¥{{ verifyReport.calc.outputValue.toLocaleString() }}</strong> ·
+          应付进度款：<strong>¥{{ verifyReport.calc.payableAmount.toLocaleString() }}</strong> ·
+          预付抵扣：<strong>¥{{ verifyReport.calc.advanceDeduction.toLocaleString() }}</strong> ·
+          预计实付：<strong style="color: var(--brand)">¥{{ verifyReport.calc.actualPay.toLocaleString() }}</strong>
+        </div>
+
+        <div class="table-wrap" style="max-height: 360px">
+          <table class="data-table">
+            <thead>
+              <tr><th>行</th><th>结果</th><th>单元</th><th>清单编码</th><th>单价(申报/审定)</th><th>数量</th><th>合价</th><th>核查说明</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in displayedVerifyRows" :key="row.rowIndex">
+                <td class="num">{{ row.rowIndex }}</td>
+                <td>
+                  <span class="tag" :class="row.status === 'error' ? 'tag-err' : row.status === 'warn' ? 'tag-warn' : 'tag-ok'">
+                    {{ row.status === 'error' ? '错误' : row.status === 'warn' ? '警告' : '通过' }}
+                  </span>
+                </td>
+                <td>{{ row.workUnitCode || '—' }}</td>
+                <td>{{ row.boqCode || '—' }}</td>
+                <td class="num">{{ row.unitPrice }} / {{ row.expectedPrice ?? '—' }}</td>
+                <td class="num">{{ row.quantity }}</td>
+                <td class="num">{{ row.computedAmount.toLocaleString('zh-CN') }}</td>
+                <td style="font-size: 12px">{{ row.messages.length ? row.messages.join('；') : '核验一致' }}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </div>

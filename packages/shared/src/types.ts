@@ -88,6 +88,152 @@ export interface ProjectSettings {
   enabledModules: ModuleKey[];
   /** 项目级 Agent 业务配置 */
   agent?: ProjectAgentConfig;
+  /** 项目级现场照片工程水印配置 */
+  watermark?: PhotoWatermarkConfig;
+}
+
+/* ======================== 现场照片工程水印配置 ======================== */
+
+/** 工程水印卡片样式标识（5 套通用预设） */
+export type WatermarkStyleId = 'classic' | 'minimal' | 'archival' | 'gov_light' | 'hud';
+
+/** 通用工程水印图标标识 */
+export type WatermarkIconId = 'hardhat' | 'building' | 'shield' | 'compass' | 'none';
+
+/** 水印放置方位 */
+export type WatermarkPosition = 'bl' | 'tl' | 'br' | 'tr';
+
+/** 水印整体尺寸档位 */
+export type WatermarkSize = 'sm' | 'md' | 'lg';
+
+/** 水印标准字段开关 */
+export interface PhotoWatermarkFields {
+  projectName: boolean;
+  projectCode: boolean;
+  datetime: boolean;
+  unit: boolean;
+  section: boolean;
+  stage: boolean;
+  person: boolean;
+  gps: boolean;
+  remark: boolean;
+}
+
+/** 自定义静态键值条目 */
+export interface PhotoWatermarkCustomField {
+  key: string;
+  val: string;
+}
+
+/** 项目级现场照片工程水印配置（存放在 projects.settings_json.watermark） */
+export interface PhotoWatermarkConfig {
+  enabled: boolean;
+  style: WatermarkStyleId;
+  icon: WatermarkIconId;
+  /** 可选自定义 Logo（PNG/JPEG/WebP Base64 DataURL，长度 <= 48000） */
+  customLogoDataUrl: string;
+  showStamp: boolean;
+  stampText: string;
+  position: WatermarkPosition;
+  size: WatermarkSize;
+  /** 不透明度百分比（35 ~ 95） */
+  opacity: number;
+  /** 是否在水印中叠加防伪核验短码 */
+  antiFake: boolean;
+  /** 覆盖显示的项目标题（留空取项目名称） */
+  titleOverride: string;
+  /** 覆盖显示的项目编号（留空取项目编码） */
+  codeOverride: string;
+  fields: PhotoWatermarkFields;
+  /** 动态绑定的项目作业单元扩展字段 key 列表（对应 settings.unitFields） */
+  extraFieldKeys: string[];
+  /** 固定静态扩展键值（最多 6 条） */
+  customFields: PhotoWatermarkCustomField[];
+}
+
+/* ======================== 月度结算逐项核验与变更测算 ======================== */
+
+/** 月度结算核验明细输入行 */
+export interface SettlementVerifyItemInput {
+  workUnitCode?: string;
+  boqCode?: string;
+  boqName?: string;
+  spec?: string;
+  unit?: string;
+  unitPrice: number;
+  quantity: number;
+  /** Excel 原表填写的合价（可选，用于勾稽校核） */
+  declaredAmount?: number;
+}
+
+/** 月度结算核验单行结果 */
+export interface SettlementVerifyRowResult {
+  rowIndex: number;
+  status: 'ok' | 'warn' | 'error';
+  workUnitCode: string;
+  boqCode: string;
+  boqName: string;
+  spec: string;
+  unit: string;
+  unitPrice: number;
+  expectedPrice: number | null;
+  quantity: number;
+  computedAmount: number;
+  declaredAmount: number | null;
+  messages: string[];
+}
+
+/** 月度结算逐项核验报告 */
+export interface SettlementVerifyReport {
+  ok: boolean;
+  duplicateMonth: boolean;
+  totalRows: number;
+  okCount: number;
+  warningCount: number;
+  errorCount: number;
+  calc: {
+    qtyAmount: number;
+    allowance: number;
+    outputValue: number;
+    payableAmount: number;
+    advanceDeduction: number;
+    actualPay: number;
+    prepayBalanceBefore: number;
+    prepayBalanceAfter: number;
+  };
+  rows: SettlementVerifyRowResult[];
+}
+
+/** 工程变更造价测算输入行 */
+export interface ChangeAssessItemInput {
+  boqCode?: string;
+  name?: string;
+  unit?: string;
+  unitPrice?: number;
+  /** 增减数量（正数=增项，负数=减项） */
+  deltaQty: number;
+}
+
+/** 工程变更造价测算结果 */
+export interface ChangeAssessResult {
+  items: Array<{
+    rowIndex: number;
+    boqCode: string;
+    name: string;
+    unit: string;
+    unitPrice: number;
+    priceSource: 'baseline' | 'boq' | 'input';
+    deltaQty: number;
+    amount: number;
+  }>;
+  addAmount: number;
+  deductAmount: number;
+  netAmount: number;
+  sectionContractAmount: number;
+  contractImpactPct: number;
+  majorThresholdPct: number;
+  isMajorChange: boolean;
+  warnings: string[];
 }
 
 /** 项目角色编码 */

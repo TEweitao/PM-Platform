@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import type { DbClient } from '../db/client.js';
 import { todayDate } from '../db/client.js';
 import type { ConfigCenterService } from './config-center.js';
+import { checkExternalUrlSafety } from './ai-guard.js';
 
 export interface AlertItem {
   id: string;
@@ -85,7 +86,10 @@ export async function dispatchExternalNotify(
   const results: Array<{ channel: string; ok: boolean; detail: string }> = [];
 
   if (cfg.feishuWebhook.enabled && cfg.feishuWebhook.url) {
-    try {
+    const safe = checkExternalUrlSafety(cfg.feishuWebhook.url);
+    if (!safe.ok) {
+      results.push({ channel: 'feishu', ok: false, detail: `URL 安全校验未通过: ${safe.reason}` });
+    } else try {
       const body: Record<string, unknown> = {
         msg_type: 'post',
         content: {
@@ -111,7 +115,10 @@ export async function dispatchExternalNotify(
   }
 
   if (cfg.dingtalkWebhook.enabled && cfg.dingtalkWebhook.url) {
-    try {
+    const safe = checkExternalUrlSafety(cfg.dingtalkWebhook.url);
+    if (!safe.ok) {
+      results.push({ channel: 'dingtalk', ok: false, detail: `URL 安全校验未通过: ${safe.reason}` });
+    } else try {
       let targetUrl = cfg.dingtalkWebhook.url;
       if (cfg.dingtalkWebhook.secret) {
         const ts = Date.now();
@@ -132,7 +139,10 @@ export async function dispatchExternalNotify(
   }
 
   if (cfg.wecomWebhook.enabled && cfg.wecomWebhook.url) {
-    try {
+    const safe = checkExternalUrlSafety(cfg.wecomWebhook.url);
+    if (!safe.ok) {
+      results.push({ channel: 'wecom', ok: false, detail: `URL 安全校验未通过: ${safe.reason}` });
+    } else try {
       const res = await fetch(cfg.wecomWebhook.url, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -145,7 +155,10 @@ export async function dispatchExternalNotify(
   }
 
   if (cfg.customWebhook.enabled && cfg.customWebhook.url) {
-    try {
+    const safe = checkExternalUrlSafety(cfg.customWebhook.url);
+    if (!safe.ok) {
+      results.push({ channel: 'custom_webhook', ok: false, detail: `URL 安全校验未通过: ${safe.reason}` });
+    } else try {
       const raw = JSON.stringify({ title, content, timestamp: Date.now(), payload });
       const headers: Record<string, string> = { 'content-type': 'application/json' };
       if (cfg.customWebhook.hmacSecret) {

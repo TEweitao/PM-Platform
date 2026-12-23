@@ -5,10 +5,11 @@
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
-import type { ProjectSettings } from '@pmp/shared';
+import { createDefaultPhotoWatermarkConfig, type ProjectSettings } from '@pmp/shared';
 import { apiRequest, apiUpload, authorizedUrl } from '../api/client';
 import { useAppStore } from '../stores/app';
 import ImageViewer, { type ViewerMediaItem } from '../components/ImageViewer.vue';
+import { applyPhotoWatermarkToFile } from '../utils/photo-watermark';
 
 const route = useRoute();
 const store = useAppStore();
@@ -26,6 +27,10 @@ const advanceForm = reactive({ targetStage: '', stageDate: new Date().toISOStrin
 const mediaUnit = ref<Record<string, unknown> | null>(null);
 const mediaList = ref<Array<{ id: string; stage_tag: string; file_name: string; mime_type: string }>>([]);
 const mediaStageTag = ref('');
+const wmEnabled = ref(true);
+const wmRemark = ref('');
+const wmGps = ref('');
+const locating = ref(false);
 const viewerItems = ref<ViewerMediaItem[] | null>(null);
 
 async function loadData() {
@@ -61,21 +66,62 @@ async function batchAdvance() {
 async function openMedia(u: Record<string, unknown>) {
   mediaUnit.value = u;
   mediaStageTag.value = String(u.currentStage || '');
+  wmEnabled.value = settings.value.watermark ? settings.value.watermark.enabled : true;
   const res = await apiRequest<{ media: Array<{ id: string; stage_tag: string; file_name: string; mime_type: string }> }>(
     `/api/v1/projects/${projectId.value}/progress/units/${u.id}/history`,
   );
   mediaList.value = res.media;
 }
 
+function captureGps() {
+  if (!navigator.geolocation) {
+    store.toast('当前设备/浏览器不支持定位', 'warn');
+    return;
+  }
+  locating.value = true;
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      wmGps.value = `${pos.coords.latitude.toFixed(5)}°N, ${pos.coords.longitude.toFixed(5)}°E`;
+      locating.value = false;
+      store.toast('已获取当前定位坐标', 'ok');
+    },
+    () => {
+      locating.value = false;
+      store.toast('定位权限被拒绝或获取超时，已跳过定位', 'warn');
+    },
+    { timeout: 6000 },
+  );
+}
+
 async function uploadMedia(e: Event) {
-  const file = (e.target as HTMLInputElement).files?.[0];
-  if (!file || !mediaUnit.value) return;
+  const rawFile = (e.target as HTMLInputElement).files?.[0];
+  if (!rawFile || !mediaUnit.value) return;
   try {
+    let uploadFile = rawFile;
+    if (wmEnabled.value && rawFile.type.startsWith('image/')) {
+      const wmCfg = settings.value.watermark || createDefaultPhotoWatermarkConfig();
+      const extraObj = (mediaUnit.value.extraFields || {}) as Record<string, unknown>;
+      const extraPairs = (settings.value.unitFields || [])
+        .filter((f) => wmCfg.extraFieldKeys.includes(f.key) && extraObj[f.key] !== undefined && String(extraObj[f.key]).trim())
+        .map((f) => ({ key: f.label, val: String(extraObj[f.key]) }));
+      uploadFile = await applyPhotoWatermarkToFile(rawFile, { ...wmCfg, enabled: true }, {
+        projectName: store.currentProject?.name || '工程项目',
+        projectCode: store.currentProject?.code || '',
+        sectionName: String(mediaUnit.value.sectionName || mediaUnit.value.sectionCode || ''),
+        unitCode: String(mediaUnit.value.code || ''),
+        unitName: String(mediaUnit.value.name || ''),
+        stage: mediaStageTag.value,
+        person: store.user?.displayName || '',
+        gps: wmGps.value,
+        remark: wmRemark.value,
+        extraPairs,
+      });
+    }
     await apiUpload(
       `/api/v1/projects/${projectId.value}/attachments?bizType=media&bizId=${mediaUnit.value.id}&stageTag=${encodeURIComponent(mediaStageTag.value)}`,
-      file,
+      uploadFile,
     );
-    store.toast('施工影像上传成功', 'ok');
+    store.toast(wmEnabled.value ? '施工影像已加盖水印并上传' : '施工影像上传成功', 'ok');
     await openMedia(mediaUnit.value);
   } catch (err) {
     store.toast((err as Error).message, 'err');
@@ -197,14 +243,21 @@ async function reportQty(baselineId: string) {
           <button class="btn btn-sm" @click="mediaUnit = null">关闭</button>
         </div>
         <div class="modal-body" style="display: grid; gap: 12px">
-          <div v-if="store.canWrite('progress')" style="display: flex; gap: 8px; align-items: center">
-            <select v-model="mediaStageTag" class="select" style="max-width: 160px">
-              <option v-for="st in settings.stageConfig?.stages || []" :key="st" :value="st">{{ st }}</option>
-            </select>
-            <label class="btn btn-sm btn-primary" style="cursor: pointer">
-              上传现场照片
-              <input type="file" accept="image/*" style="display: none" @change="uploadMedia" />
-            </label>
+          <div v-if="store.canWrite('progress')" style="display: grid; gap: 8px; background: var(--fill-2); padding: 10px; border-radius: 6px">
+            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
+              <select v-model="mediaStageTag" class="select" style="max-width: 150px">
+                <option v-for="st in settings.stageConfig?.stages || []" :key="st" :value="st">{{ st }}</option>
+              </select>
+              <input v-model="wmRemark" class="input" style="max-width: 180px" placeholder="现场备注(可选)" />
+              <button type="button" class="btn btn-sm" :disabled="locating" @click="captureGps">
+                {{ locating ? '定位中...' : wmGps ? `📍 ${wmGps}` : '📍 获取定位' }}
+              </button>
+              <label style="font-size: 12px"><input v-model="wmEnabled" type="checkbox" /> 自动加盖工程水印</label>
+              <label class="btn btn-sm btn-primary" style="cursor: pointer">
+                上传现场照片
+                <input type="file" accept="image/*" style="display: none" @change="uploadMedia" />
+              </label>
+            </div>
           </div>
           <div v-if="mediaList.length === 0" style="color: var(--muted)">暂无现场施工照片</div>
           <div v-else style="display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px">

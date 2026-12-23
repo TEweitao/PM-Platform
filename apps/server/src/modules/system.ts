@@ -10,6 +10,7 @@ import type { SystemConfigCategory } from '@pmp/shared';
 import { nowTimestamp } from '../db/client.js';
 import { requireSuperAdmin, requireUser, writeAuditLog, type AppContext } from '../core/context.js';
 import { hashPassword } from '../core/crypto.js';
+import { checkExternalUrlSafety } from '../core/ai-guard.js';
 import { dispatchExternalNotify } from '../core/notify.js';
 
 const VALID_CATEGORIES = new Set<SystemConfigCategory>(['brand', 'auth', 'storage', 'notify', 'ai']);
@@ -37,7 +38,40 @@ export function registerSystemRoutes(app: FastifyInstance, ctx: AppContext): voi
     if (!VALID_CATEGORIES.has(category)) {
       return reply.code(400).send({ ok: false, code: 'VALIDATION', msg: '无效的配置分类' });
     }
-    await ctx.configCenter.saveConfig(category, (req.body || {}) as Record<string, unknown>, admin.id);
+    const payload = (req.body || {}) as Record<string, unknown>;
+    // 校验通知 Webhook 外发地址，防止内网探测与云元数据 SSRF
+    if (category === 'notify') {
+      const hooks = ['feishuWebhook', 'dingtalkWebhook', 'wecomWebhook', 'customWebhook'];
+      for (const k of hooks) {
+        const item = payload[k] as { enabled?: boolean; url?: string } | undefined;
+        if (item?.enabled && item.url) {
+          const safe = checkExternalUrlSafety(item.url);
+          if (!safe.ok) {
+            return reply.code(400).send({ ok: false, code: 'UNSAFE_URL', msg: `通知渠道 [${k}] 地址不合规：${safe.reason}` });
+          }
+        }
+      }
+    }
+    // 校验 AI 网关 Base URL（允许自托管私网/本地 Ollama，严禁 file:// 与云元数据）
+    if (category === 'ai') {
+      const checkAiUrl = (label: string, u: unknown) => {
+        if (typeof u === 'string' && u.trim()) {
+          const safe = checkExternalUrlSafety(u.trim(), { allowPrivateNetwork: true });
+          if (!safe.ok) return `[${label}] ${safe.reason}`;
+        }
+        return '';
+      };
+      const vm = payload.visionModel as { enabled?: boolean; baseUrl?: string } | undefined;
+      const dm = payload.dashboardModel as { enabled?: boolean; baseUrl?: string } | undefined;
+      const errMsg =
+        checkAiUrl('primary', payload.baseUrl) ||
+        (vm?.enabled ? checkAiUrl('vision', vm.baseUrl) : '') ||
+        (dm?.enabled ? checkAiUrl('dashboard', dm.baseUrl) : '');
+      if (errMsg) {
+        return reply.code(400).send({ ok: false, code: 'UNSAFE_URL', msg: `AI 网关地址不合规：${errMsg}` });
+      }
+    }
+    await ctx.configCenter.saveConfig(category, payload, admin.id);
     const masked = await ctx.configCenter.getMaskedConfig(category);
     await writeAuditLog(ctx.db, {
       userId: admin.id,
@@ -80,6 +114,10 @@ export function registerSystemRoutes(app: FastifyInstance, ctx: AppContext): voi
 
       if (!baseUrl || !apiKey) {
         return { ok: true, data: { ok: false, message: `请先填写 [${target}] 网关 Base URL 与 API Key` } };
+      }
+      const safe = checkExternalUrlSafety(baseUrl, { allowPrivateNetwork: true });
+      if (!safe.ok) {
+        return reply.code(400).send({ ok: false, code: 'UNSAFE_URL', msg: `AI 网关地址不合规：${safe.reason}` });
       }
       const startMs = Date.now();
       try {

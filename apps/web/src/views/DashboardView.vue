@@ -5,7 +5,7 @@
  * 支持多视图切换、可视化新建/编辑单张自定义口径看板卡片、调整栅格排布，以及 Agent 对话式新建卡片或重排整页。
  */
 import { computed, onMounted, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import type { DashboardLayout, DashboardWidgetConfig, WidgetQueryResult } from '@pmp/shared';
 import { apiRequest } from '../api/client';
 import { useAppStore } from '../stores/app';
@@ -21,8 +21,10 @@ interface DashboardViewRecord {
 }
 
 const route = useRoute();
+const router = useRouter();
 const store = useAppStore();
 const projectId = computed(() => String(route.params.projectId));
+const mobShowCharts = ref(false);
 
 const views = ref<DashboardViewRecord[]>([]);
 const activeViewId = ref('');
@@ -181,6 +183,61 @@ async function runAgentCompose() {
 
 <template>
   <div style="display: grid; gap: 16px">
+    <!-- 移动端专属首屏驾驶舱（桌面端自动隐藏） -->
+    <div v-if="metrics" class="mob-hero-card mob-only">
+      <div style="font-size: 12px; opacity: 0.85">{{ store.currentProject?.name }}</div>
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px">
+        <div>
+          <div style="font-size: 11px; opacity: 0.8">单元完工率</div>
+          <div class="kpi-value" style="font-size: 26px; font-weight: 700">
+            {{ metrics.kpis.unit_completion?.value ?? 0 }}{{ metrics.kpis.unit_completion?.unit || '%' }}
+          </div>
+          <div style="font-size: 11px; opacity: 0.85">{{ metrics.kpis.unit_completion?.sub }}</div>
+        </div>
+        <div>
+          <div style="font-size: 11px; opacity: 0.8">合同产值进度</div>
+          <div class="kpi-value" style="font-size: 26px; font-weight: 700">
+            {{ metrics.kpis.contract_progress?.value ?? 0 }}{{ metrics.kpis.contract_progress?.unit || '%' }}
+          </div>
+          <div style="font-size: 11px; opacity: 0.85">{{ metrics.kpis.contract_progress?.sub }}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="mob-quick-grid mob-only">
+      <button type="button" class="mob-quick-item" @click="router.push(`/p/${projectId}/progress`)"><span>🚧</span><span>施工进度</span></button>
+      <button type="button" class="mob-quick-item" @click="router.push(`/p/${projectId}/ledger`)"><span>🗂️</span><span>登记台账</span></button>
+      <button type="button" class="mob-quick-item" @click="router.push(`/p/${projectId}/boq`)"><span>📋</span><span>单元图纸</span></button>
+      <button type="button" class="mob-quick-item" @click="router.push(`/p/${projectId}/docs`)"><span>📜</span><span>文档签章</span></button>
+    </div>
+
+    <div
+      v-if="metrics && metrics.alerts.length > 0"
+      class="card mob-only"
+      style="background: #fff7ed; border-color: #fed7aa; padding: 10px 12px; font-size: 13px; color: #9a3412"
+      @click="router.push(`/p/${projectId}/ledger`)"
+    >
+      ⚠️ 当前有 <strong>{{ metrics.alerts.length }}</strong> 项临期/逾期预警，点击查看台账 →
+    </div>
+
+    <div v-if="metrics && metrics.sectionMetrics.length > 0" class="card mob-only" style="padding: 12px">
+      <div style="font-size: 13px; font-weight: 600; margin-bottom: 8px">各标段执行进度</div>
+      <div style="display: grid; gap: 8px">
+        <div v-for="s in metrics.sectionMetrics" :key="s.sectionId">
+          <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px">
+            <span>{{ s.code }} {{ s.name }}</span>
+            <span class="num">{{ s.unitRate }}% ({{ s.unitDone }}/{{ s.unitTotal }})</span>
+          </div>
+          <div class="mob-prog-bar"><div class="mob-prog-fill" :style="{ width: `${Math.min(100, s.unitRate)}%` }"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <button type="button" class="btn mob-only" style="width: 100%" @click="mobShowCharts = !mobShowCharts">
+      {{ mobShowCharts ? '收起完整驾驶舱图表 ▴' : '展开完整驾驶舱图表与编排 ▾' }}
+    </button>
+
+    <div class="desktop-reports-wrap" :class="{ 'mob-collapsed': !mobShowCharts }" style="display: grid; gap: 16px">
     <div class="card" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px">
       <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
         <strong style="font-size: 16px">项目总览</strong>
@@ -283,5 +340,6 @@ async function runAgentCompose() {
       @close="showBuilder = false"
       @save="onWidgetSaved"
     />
+    </div>
   </div>
 </template>

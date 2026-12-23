@@ -1,0 +1,11 @@
+{
+  "name": "工程项目管理平台",
+  "short_name": "工程管理",
+  "description": "多项目通用型工程项目管理平台（动态清单、进度影像、月度结算、文档签章与 AI 助手）",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#F2F5FA",
+  "theme_color": "#165DFF",
+  "icons": []
+}

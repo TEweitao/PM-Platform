@@ -8,8 +8,10 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   DEFAULT_DASHBOARD_LAYOUT,
+  createDefaultPhotoWatermarkConfig,
   createDefaultProjectSettings,
   createDefaultRolePermissions,
+  sanitizePhotoWatermarkConfig,
   type ModuleKey,
   type ProjectRoleCode,
   type ProjectSettings,
@@ -98,6 +100,7 @@ function mergeProjectSettings(base: ProjectSettings, patch?: Partial<ProjectSett
     boqFields: patch.boqFields || base.boqFields,
     milestonePercents: patch.milestonePercents || base.milestonePercents,
     enabledModules: patch.enabledModules || base.enabledModules,
+    watermark: patch.watermark || base.watermark || createDefaultPhotoWatermarkConfig(),
   };
 }
 
@@ -323,7 +326,18 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     };
 
     const currentSettings = JSON.parse(r.settings_json || '{}') as ProjectSettings;
-    const nextSettings = mergeProjectSettings(currentSettings, body.settings);
+    let sanitizedPatch: Partial<ProjectSettings> | undefined = body.settings;
+    if (body.settings && body.settings.watermark !== undefined) {
+      const checked = sanitizePhotoWatermarkConfig(
+        body.settings.watermark,
+        currentSettings.watermark || createDefaultPhotoWatermarkConfig(),
+      );
+      if (!checked.ok) {
+        return reply.code(400).send({ ok: false, code: 'VALIDATION', msg: checked.error });
+      }
+      sanitizedPatch = { ...body.settings, watermark: checked.config };
+    }
+    const nextSettings = mergeProjectSettings(currentSettings, sanitizedPatch);
     const now = nowTimestamp();
 
     await ctx.db.run(

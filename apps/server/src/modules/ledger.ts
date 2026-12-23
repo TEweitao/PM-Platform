@@ -5,7 +5,7 @@
 
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { toSafeNumber } from '@pmp/shared';
+import { round2, toSafeNumber, type ChangeAssessItemInput, type ChangeAssessResult } from '@pmp/shared';
 import { nowTimestamp } from '../db/client.js';
 import { requireProjectModule, writeAuditLog, type AppContext } from '../core/context.js';
 
@@ -153,6 +153,127 @@ export function registerLedgerRoutes(app: FastifyInstance, ctx: AppContext): voi
     });
 
     return { ok: true, data: { id } };
+  });
+
+  /** 工程变更造价前置自动测算（对照标段基线/清单字典校核单价并识别重大变更） */
+  app.post('/api/v1/projects/:projectId/ledgers/changes/assess', async (req, reply) => {
+    const { projectId } = req.params as { projectId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'ledger', 'write');
+    if (!auth) return;
+
+    const b = (req.body || {}) as {
+      sectionId?: string;
+      majorThresholdPct?: number;
+      items?: ChangeAssessItemInput[];
+    };
+    const sectionId = b.sectionId ? String(b.sectionId).trim() : '';
+    if (sectionId && !ctx.rbac.isSectionAllowed(auth.access, sectionId)) {
+      return reply.code(403).send({ ok: false, code: 'FORBIDDEN_SCOPE', msg: '无权测算非授权标段工程变更' });
+    }
+    const items = Array.isArray(b.items) ? b.items : [];
+    if (items.length === 0) {
+      return reply.code(400).send({ ok: false, code: 'VALIDATION', msg: '请至少填写一条变更分项明细' });
+    }
+
+    const majorThresholdPct = Number.isFinite(Number(b.majorThresholdPct)) && Number(b.majorThresholdPct) > 0
+      ? Number(b.majorThresholdPct)
+      : 5;
+
+    const [boqRows, baselineRows, secRow] = await Promise.all([
+      ctx.db.query<{ code: string; name: string; unit: string; unit_price: number }>(
+        'SELECT code, name, unit, unit_price FROM boq_items WHERE project_id = ?',
+        [projectId],
+      ),
+      sectionId
+        ? ctx.db.query<{ boq_code: string; boq_name: string; unit: string; unit_price: number }>(
+            `SELECT bi.code AS boq_code, bi.name AS boq_name, bi.unit, bl.unit_price
+             FROM boq_section_baselines bl
+             INNER JOIN boq_items bi ON bi.id = bl.boq_item_id
+             WHERE bl.project_id = ? AND bl.section_id = ?`,
+            [projectId, sectionId],
+          )
+        : Promise.resolve([]),
+      sectionId
+        ? ctx.db.queryOne<{ contract_amount: number }>(
+            'SELECT contract_amount FROM sections WHERE id = ? AND project_id = ?',
+            [sectionId, projectId],
+          )
+        : Promise.resolve(null),
+    ]);
+
+    const boqMap = new Map(boqRows.map((x) => [String(x.code).trim(), x]));
+    const blMap = new Map(baselineRows.map((x) => [String(x.boq_code).trim(), x]));
+    const warnings: string[] = [];
+
+    let addAmount = 0;
+    let deductAmount = 0;
+
+    const assessedItems = items.map((it, idx) => {
+      const boqCode = String(it.boqCode || '').trim();
+      const bl = boqCode ? blMap.get(boqCode) : undefined;
+      const bi = boqCode ? boqMap.get(boqCode) : undefined;
+      const hasInputPrice = it.unitPrice !== undefined && it.unitPrice !== null && Number.isFinite(Number(it.unitPrice)) && Number(it.unitPrice) > 0;
+      let unitPrice = 0;
+      let priceSource: 'baseline' | 'boq' | 'input' = 'input';
+
+      if (bl && Number(bl.unit_price) > 0) {
+        unitPrice = round2(toSafeNumber(bl.unit_price));
+        priceSource = 'baseline';
+        if (hasInputPrice && Math.abs(Number(it.unitPrice) - unitPrice) > 0.01) {
+          warnings.push(`第 ${idx + 1} 行 [${boqCode}] 填报单价 ${Number(it.unitPrice)} 与标段基线单价 ${unitPrice} 不一致，已按基线价测算`);
+        }
+      } else if (bi && Number(bi.unit_price) > 0) {
+        unitPrice = round2(toSafeNumber(bi.unit_price));
+        priceSource = 'boq';
+        if (hasInputPrice && Math.abs(Number(it.unitPrice) - unitPrice) > 0.01) {
+          warnings.push(`第 ${idx + 1} 行 [${boqCode}] 填报单价 ${Number(it.unitPrice)} 与清单单价 ${unitPrice} 不一致，已按清单价测算`);
+        }
+      } else {
+        unitPrice = round2(Math.max(0, toSafeNumber(it.unitPrice)));
+        priceSource = 'input';
+        if (boqCode && !bi) {
+          warnings.push(`第 ${idx + 1} 行清单编码 [${boqCode}] 未在字典中匹配，按新增项填报单价测算`);
+        }
+      }
+
+      const deltaQty = toSafeNumber(it.deltaQty);
+      const amount = round2(unitPrice * deltaQty);
+      if (amount >= 0) addAmount = round2(addAmount + amount);
+      else deductAmount = round2(deductAmount + Math.abs(amount));
+
+      return {
+        rowIndex: idx + 1,
+        boqCode,
+        name: String(it.name || bl?.boq_name || bi?.name || '').trim() || boqCode || `变更项 #${idx + 1}`,
+        unit: String(it.unit || bl?.unit || bi?.unit || '项').trim(),
+        unitPrice,
+        priceSource,
+        deltaQty,
+        amount,
+      };
+    });
+
+    const netAmount = round2(addAmount - deductAmount);
+    const sectionContractAmount = round2(toSafeNumber(secRow?.contract_amount));
+    const contractImpactPct =
+      sectionContractAmount > 0 ? round2((Math.abs(netAmount) / sectionContractAmount) * 100) : 0;
+    const isMajorChange = sectionContractAmount > 0 && contractImpactPct >= majorThresholdPct;
+    if (isMajorChange) {
+      warnings.push(`本次变更净额绝对值占标段合同价 ${contractImpactPct}%（达到 ${majorThresholdPct}% 阈值），建议按重大变更流程提级审批`);
+    }
+
+    const result: ChangeAssessResult = {
+      items: assessedItems,
+      addAmount,
+      deductAmount,
+      netAmount,
+      sectionContractAmount,
+      contractImpactPct,
+      majorThresholdPct,
+      isMajorChange,
+      warnings,
+    };
+    return { ok: true, data: result };
   });
 
   /** 工程变更审批（仅发包人/监理可执行） */

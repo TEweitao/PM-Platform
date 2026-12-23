@@ -12,6 +12,9 @@ import {
   toSafeNumber,
   type ProjectSettings,
   type SettlementRates,
+  type SettlementVerifyItemInput,
+  type SettlementVerifyReport,
+  type SettlementVerifyRowResult,
 } from '@pmp/shared';
 import { nowTimestamp } from '../db/client.js';
 import { requireProjectModule, writeAuditLog, type AppContext } from '../core/context.js';
@@ -172,6 +175,193 @@ export function registerSettlementRoutes(app: FastifyInstance, ctx: AppContext):
     });
 
     return { ok: true, data: { estimates, rates } };
+  });
+
+  /**
+   * 月结表逐项智能核验（只读预审，对照清单字典/标段基线单价/合价勾稽/单元归属与防重结算）
+   */
+  app.post('/api/v1/projects/:projectId/settlement/verify', async (req, reply) => {
+    const { projectId } = req.params as { projectId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'settlement', 'read');
+    if (!auth) return;
+
+    const b = (req.body || {}) as {
+      sectionId?: string;
+      month?: string;
+      allowance?: number;
+      items?: SettlementVerifyItemInput[];
+    };
+    const sectionId = String(b.sectionId || '').trim();
+    const month = String(b.month || '').trim();
+    const items = Array.isArray(b.items) ? b.items : [];
+    if (!sectionId || !month || items.length === 0) {
+      return reply.code(400).send({ ok: false, code: 'VALIDATION', msg: '标段、结算月份与明细行不能为空' });
+    }
+    if (!ctx.rbac.isSectionAllowed(auth.access, sectionId)) {
+      return reply.code(403).send({ ok: false, code: 'FORBIDDEN_SCOPE', msg: '无权核验非授权标段月度结算' });
+    }
+
+    const [proj, dup, baselines, boqItems, units] = await Promise.all([
+      ctx.db.queryOne<{ settings_json: string }>('SELECT settings_json FROM projects WHERE id = ?', [projectId]),
+      ctx.db.queryOne(
+        `SELECT id FROM settlement_months
+         WHERE project_id = ? AND section_id = ? AND month = ? AND settle_type = '实际' AND status = '已入账'`,
+        [projectId, sectionId, month],
+      ),
+      ctx.db.query<{ boq_code: string; unit_price: number; boq_name: string; spec: string; unit: string }>(
+        `SELECT b.code AS boq_code, bl.unit_price, b.name AS boq_name, b.spec, b.unit
+         FROM boq_section_baselines bl
+         INNER JOIN boq_items b ON b.id = bl.boq_item_id
+         WHERE bl.project_id = ? AND bl.section_id = ?`,
+        [projectId, sectionId],
+      ),
+      ctx.db.query<{ code: string; name: string; spec: string; unit: string; unit_price: number }>(
+        'SELECT code, name, spec, unit, unit_price FROM boq_items WHERE project_id = ?',
+        [projectId],
+      ),
+      ctx.db.query<{ code: string; section_id: string | null; current_stage: string; is_settled: number }>(
+        'SELECT code, section_id, current_stage, is_settled FROM work_units WHERE project_id = ?',
+        [projectId],
+      ),
+    ]);
+
+    const settings = JSON.parse(proj?.settings_json || '{}') as ProjectSettings;
+    const rates = settings.settlementRates || { advanceRate: 0.3, progressPayRate: 0.7, deductionRate: 0.5 };
+    const completedStages = new Set(settings.stageConfig?.completedStages || ['已完工', '已验收', '已竣工', '已结算']);
+    const prepayMap = await computeSectionPrepayMap(ctx, projectId, rates, ['ALL']);
+    const prepayBalanceBefore = prepayMap[sectionId]?.balance ?? 0;
+
+    const baselineByCode = new Map(baselines.map((x) => [String(x.boq_code).trim(), x]));
+    const boqByCode = new Map(boqItems.map((x) => [String(x.code).trim(), x]));
+    const unitByCode = new Map(units.map((x) => [String(x.code).trim(), x]));
+
+    let okCount = 0;
+    let warningCount = 0;
+    let errorCount = 0;
+    let qtyAmount = 0;
+
+    const rows: SettlementVerifyRowResult[] = items.map((raw, idx) => {
+      const workUnitCode = String(raw.workUnitCode || '').trim();
+      const boqCode = String(raw.boqCode || '').trim();
+      const boqName = String(raw.boqName || '').trim();
+      const spec = String(raw.spec || '').trim();
+      const unit = String(raw.unit || '').trim();
+      const unitPrice = round2(toSafeNumber(raw.unitPrice));
+      const quantity = toSafeNumber(raw.quantity);
+      const computedAmount = round2(unitPrice * quantity);
+      const declaredAmount =
+        raw.declaredAmount !== undefined && raw.declaredAmount !== null && String(raw.declaredAmount) !== ''
+          ? round2(toSafeNumber(raw.declaredAmount))
+          : null;
+
+      const state: { hasError: boolean; hasWarn: boolean } = { hasError: false, hasWarn: false };
+      let expectedPrice: number | null = null;
+      const messages: string[] = [];
+      const mark = (lvl: 'warn' | 'error', msg: string) => {
+        messages.push(msg);
+        if (lvl === 'error') state.hasError = true;
+        else state.hasWarn = true;
+      };
+
+      // 1. 数量有效性
+      if (!(quantity > 0)) {
+        mark('error', '工程数量必须大于 0');
+      }
+
+      // 2. 清单编码与单价/名称/单位/规格比对
+      if (boqCode) {
+        const bl = baselineByCode.get(boqCode);
+        const bi = boqByCode.get(boqCode);
+        if (!bl && !bi) {
+          mark('error', `清单编码 [${boqCode}] 不在当前项目字典中`);
+        } else {
+          expectedPrice = round2(toSafeNumber(bl ? bl.unit_price : bi!.unit_price));
+          if (Math.abs(unitPrice - expectedPrice) > 0.01) {
+            mark('error', `单价与审定${bl ? '标段基线' : '清单'}不符（申报 ${unitPrice} / 期望 ${expectedPrice}）`);
+          }
+          const refName = String((bl ? bl.boq_name : bi!.name) || '').trim();
+          const refUnit = String((bl ? bl.unit : bi!.unit) || '').trim();
+          const refSpec = String((bl ? bl.spec : bi!.spec) || '').trim();
+          if (boqName && refName && boqName !== refName) {
+            mark('warn', `清单名称差异（申报「${boqName}」/ 字典「${refName}」）`);
+          }
+          if (unit && refUnit && unit !== refUnit) {
+            mark('warn', `计量单位差异（申报「${unit}」/ 字典「${refUnit}」）`);
+          }
+          if (spec && refSpec && spec !== refSpec) {
+            mark('warn', `规格特征与字典不完全一致`);
+          }
+        }
+      }
+
+      // 3. 合价勾稽
+      if (declaredAmount !== null && Math.abs(declaredAmount - computedAmount) > 0.01) {
+        mark('error', `合价勾稽错误（申报 ${declaredAmount} ≠ 单价×数量 ${computedAmount}）`);
+      }
+
+      // 4. 作业单元归属与防重结算
+      if (workUnitCode) {
+        const u = unitByCode.get(workUnitCode);
+        if (!u) {
+          mark('error', `作业单元 [${workUnitCode}] 不存在`);
+        } else {
+          if (u.section_id && u.section_id !== sectionId) {
+            mark('error', `作业单元 [${workUnitCode}] 属于其他标段，严禁跨标段结算`);
+          }
+          if (u.is_settled) {
+            mark('error', `作业单元 [${workUnitCode}] 已结算，严禁重复结算`);
+          } else if (!completedStages.has(u.current_stage)) {
+            mark('warn', `作业单元 [${workUnitCode}] 当前处于「${u.current_stage}」，尚未达到完工统计口径`);
+          }
+        }
+      }
+
+      const status: 'ok' | 'warn' | 'error' = state.hasError ? 'error' : state.hasWarn ? 'warn' : 'ok';
+      if (status === 'error') errorCount += 1;
+      else if (status === 'warn') warningCount += 1;
+      else okCount += 1;
+      qtyAmount = round2(qtyAmount + computedAmount);
+
+      return {
+        rowIndex: idx + 1,
+        status,
+        workUnitCode,
+        boqCode,
+        boqName,
+        spec,
+        unit,
+        unitPrice,
+        expectedPrice,
+        quantity,
+        computedAmount,
+        declaredAmount,
+        messages,
+      };
+    });
+
+    const pay = computeSettlementPayment(qtyAmount, toSafeNumber(b.allowance), prepayBalanceBefore, rates);
+    const duplicateMonth = Boolean(dup);
+    const report: SettlementVerifyReport = {
+      ok: errorCount === 0 && !duplicateMonth,
+      duplicateMonth,
+      totalRows: rows.length,
+      okCount,
+      warningCount,
+      errorCount,
+      calc: {
+        qtyAmount: pay.qtyAmount,
+        allowance: pay.allowance,
+        outputValue: pay.outputValue,
+        payableAmount: pay.payableAmount,
+        advanceDeduction: pay.advanceDeduction,
+        actualPay: pay.actualPay,
+        prepayBalanceBefore,
+        prepayBalanceAfter: round2(Math.max(prepayBalanceBefore - pay.advanceDeduction, 0)),
+      },
+      rows,
+    };
+
+    return { ok: true, data: report };
   });
 
   /**

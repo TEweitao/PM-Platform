@@ -56,3 +56,9 @@
 - 新增数据库表 25~27（`doc_templates`、`doc_seals`、`doc_generations`），覆盖模板版本、电子章授权角色与生成产物 `SHA-256` 指纹。
 - 实现 `apps/server/src/modules/doc-engine.ts` 与 `documents.ts`：支持 `.docx` 跨 Run 合并/表格行循环/`<wp:anchor>` 浮盖电子章、`.xlsx` 行循环顺移合并单元格/`<xdr:oneCellAnchor>` 贴章、HTML/A4 引擎、3 套一键内置样板及标段+角色用章双重鉴权。
 - 新增前端 `seal-canvas.ts`（白底抠红章 + 矢量圆形/椭圆制章）与 `DocumentsView.vue` 四页签工作台，并在 `LedgerView.vue`、`SettlementView.vue` 增加快捷生成入口；新增专题 `topics/document-center.md` 及第 12 项端到端集成测试。
+
+## [2026-12-23] milestone | 固化版本规范/路线图/通用性硬约束并发布 v0.2.0
+- 在 `CONTRIBUTING.md`、`wiki/topics/roadmap.md` 与 `wiki/index.md` 固化 SemVer 2.0.0 版本规则（方案 A）、`v0.2.0 → v0.5.0` 路线图与 5 条零硬编码通用性硬约束。
+- 正式收口 `Unreleased` 自定义文档模板与电子签章 v1，并新增 AI 安全边界护栏 2.0（`core/ai-guard.ts` + SSRF 防护 + 限流）、现场照片工程水印中心（5 套通用样式 + 动态单元字段 + GPS 定位）、月度结算逐项智能核验引擎（`/settlement/verify` + CSV 导出）、工程变更造价自动测算（`/ledgers/changes/assess`）、工程量多编号批量筛选与双表 Excel 导出、图纸查看器 25×/快捷键/双指捏合、台账抽屉附件与监理三档多标段联合通知、以及移动端专属首屏驾驶舱与 PWA `manifest.json`。
+- 全仓 Monorepo 版本号升级至 `0.2.0`，在 `platform.test.ts` 新增第 13~16 项自动化测试（含零硬编码静态扫描门禁）。
+- 涉及专题页：`topics/roadmap.md`、`topics/document-center.md`、`topics/dashboard-agent.md`。

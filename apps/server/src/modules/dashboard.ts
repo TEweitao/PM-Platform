@@ -29,6 +29,7 @@ import {
 } from '@pmp/shared';
 import { nowTimestamp } from '../db/client.js';
 import { requireProjectModule, writeAuditLog, type AppContext } from '../core/context.js';
+import { checkUserRateLimit, inspectPromptSecurity } from '../core/ai-guard.js';
 import { collectProjectAlerts } from '../core/notify.js';
 import { executeWidgetQuery } from './dashboard-query.js';
 import { computeSectionPrepayMap } from './settlement.js';
@@ -401,6 +402,22 @@ export function registerDashboardRoutes(app: FastifyInstance, ctx: AppContext): 
       'SELECT name, settings_json FROM projects WHERE id = ?',
       [projectId],
     );
+    const rate = checkUserRateLimit(auth.user.id, 'dashboard_agent', 20);
+    if (!rate.allowed) {
+      return reply.code(429).send({
+        ok: false,
+        code: 'RATE_LIMITED',
+        msg: `看板编排请求过于频繁，请在 ${rate.retryAfterSec} 秒后重试`,
+      });
+    }
+    const guard = inspectPromptSecurity(prompt, proj?.name);
+    if (!guard.allowed) {
+      return reply.code(400).send({
+        ok: false,
+        code: 'PROMPT_BLOCKED',
+        msg: guard.refusalReply,
+      });
+    }
     const settings = JSON.parse(proj?.settings_json || '{}') as ProjectSettings;
     if (settings.agent && settings.agent.dashboardAgentEnabled === false) {
       return reply.code(403).send({ ok: false, code: 'PROJECT_AGENT_DISABLED', msg: '本项目已关闭总览看板 Agent 编排' });

@@ -9,9 +9,15 @@ import type {
   CustomFieldDef,
   DashboardLayout,
   ModuleKey,
+  PhotoWatermarkConfig,
+  PhotoWatermarkFields,
   ProjectAgentConfig,
   ProjectRoleCode,
   ProjectSettings,
+  WatermarkIconId,
+  WatermarkPosition,
+  WatermarkSize,
+  WatermarkStyleId,
 } from './types.js';
 
 /** 默认作业单元通用自定义字段示例（新建项目可自由增删改） */
@@ -85,6 +91,167 @@ export function createDefaultProjectSettings(): ProjectSettings {
     milestonePercents: [25, 50, 75, 100],
     enabledModules: ['dashboard', 'boq', 'ledger', 'milestones', 'progress', 'settlement', 'notice', 'admin'],
     agent: createDefaultProjectAgentConfig(),
+    watermark: createDefaultPhotoWatermarkConfig(),
+  };
+}
+
+/* ======================== 现场照片工程水印预设与校验 ======================== */
+
+/** 5 套通用工程牌水印样式预设 */
+export const WATERMARK_STYLE_PRESETS: Array<{
+  id: WatermarkStyleId;
+  name: string;
+  badge: string;
+  desc: string;
+}> = [
+  { id: 'classic', name: '样式 1 · 经典工程牌', badge: '通用标准', desc: '深蓝顶栏 + 半透明信息卡片，结构清晰，适用面广' },
+  { id: 'minimal', name: '样式 2 · 极简大时钟巡检', badge: '默认推荐', desc: '轻柔贴边渐变 + 超大时间数字，最大限度保留现场画面' },
+  { id: 'archival', name: '样式 3 · 验收存档通栏', badge: '适合归档', desc: '全宽工业图签横幅，适合隐蔽工程、验收与会签资料' },
+  { id: 'gov_light', name: '样式 4 · 蓝白实体铭牌', badge: '暗场醒目', desc: '纯白实体底 + 深蓝标头表格，在暗光或阴影环境中醒目清晰' },
+  { id: 'hud', name: '样式 5 · 夜间 HUD 框', badge: '夜间施工', desc: '深空磨砂底 + 四角定位角标 + 琥珀阶段徽章，夜间辨识度高' },
+];
+
+/** 通用工程水印图标选项 */
+export const WATERMARK_ICON_OPTIONS: Array<{ id: WatermarkIconId; label: string; emoji: string }> = [
+  { id: 'hardhat', label: '安全帽', emoji: '⛑️' },
+  { id: 'building', label: '工程建筑', emoji: '🏗️' },
+  { id: 'shield', label: '质量盾牌', emoji: '🛡️' },
+  { id: 'compass', label: '测绘罗盘', emoji: '🧭' },
+  { id: 'none', label: '无图案', emoji: '🚫' },
+];
+
+const VALID_WATERMARK_STYLES = new Set<string>(WATERMARK_STYLE_PRESETS.map((s) => s.id));
+const VALID_WATERMARK_ICONS = new Set<string>(WATERMARK_ICON_OPTIONS.map((i) => i.id));
+const VALID_WATERMARK_POSITIONS = new Set<string>(['bl', 'tl', 'br', 'tr']);
+const VALID_WATERMARK_SIZES = new Set<string>(['sm', 'md', 'lg']);
+
+const DEFAULT_WATERMARK_FIELDS: PhotoWatermarkFields = {
+  projectName: true,
+  projectCode: true,
+  datetime: true,
+  unit: true,
+  section: true,
+  stage: true,
+  person: true,
+  gps: true,
+  remark: false,
+};
+
+/** 创建默认现场照片工程水印配置 */
+export function createDefaultPhotoWatermarkConfig(): PhotoWatermarkConfig {
+  return {
+    enabled: true,
+    style: 'minimal',
+    icon: 'hardhat',
+    customLogoDataUrl: '',
+    showStamp: false,
+    stampText: '现场核验章',
+    position: 'bl',
+    size: 'md',
+    opacity: 78,
+    antiFake: false,
+    titleOverride: '',
+    codeOverride: '',
+    fields: { ...DEFAULT_WATERMARK_FIELDS },
+    extraFieldKeys: [],
+    customFields: [],
+  };
+}
+
+/**
+ * 清洗并严格校验照片工程水印配置（前后端共用）
+ */
+export function sanitizePhotoWatermarkConfig(
+  raw: unknown,
+  fallback?: PhotoWatermarkConfig,
+): { ok: true; config: PhotoWatermarkConfig } | { ok: false; error: string } {
+  const fb = fallback || createDefaultPhotoWatermarkConfig();
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+
+  const styleRaw = typeof src.style === 'string' ? src.style : fb.style;
+  const style: WatermarkStyleId = VALID_WATERMARK_STYLES.has(styleRaw) ? (styleRaw as WatermarkStyleId) : fb.style;
+
+  const iconRaw = typeof src.icon === 'string' ? src.icon : fb.icon;
+  const icon: WatermarkIconId = VALID_WATERMARK_ICONS.has(iconRaw) ? (iconRaw as WatermarkIconId) : fb.icon;
+
+  const posRaw = typeof src.position === 'string' ? src.position : fb.position;
+  const position: WatermarkPosition = VALID_WATERMARK_POSITIONS.has(posRaw)
+    ? (posRaw as WatermarkPosition)
+    : fb.position;
+
+  const sizeRaw = typeof src.size === 'string' ? src.size : fb.size;
+  const size: WatermarkSize = VALID_WATERMARK_SIZES.has(sizeRaw) ? (sizeRaw as WatermarkSize) : fb.size;
+
+  let opacity = Number(src.opacity !== undefined ? src.opacity : fb.opacity);
+  if (!Number.isFinite(opacity)) opacity = fb.opacity;
+  opacity = Math.max(35, Math.min(95, Math.round(opacity)));
+
+  const customLogoDataUrl =
+    src.customLogoDataUrl !== undefined
+      ? String(src.customLogoDataUrl || '').trim()
+      : String(fb.customLogoDataUrl || '').trim();
+  if (customLogoDataUrl) {
+    const validLogo = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(customLogoDataUrl);
+    if (!validLogo || customLogoDataUrl.length > 48000) {
+      return {
+        ok: false,
+        error: '自定义 Logo 格式不受支持或体积超过上限（需为 PNG/JPG/WebP DataURL 且长度不超过 48000 字符）',
+      };
+    }
+  }
+
+  const rawFields =
+    src.fields && typeof src.fields === 'object'
+      ? (src.fields as Record<string, unknown>)
+      : (fb.fields as unknown as Record<string, unknown>);
+  const fields: PhotoWatermarkFields = {
+    projectName: rawFields.projectName !== undefined ? Boolean(rawFields.projectName) : fb.fields.projectName,
+    projectCode: rawFields.projectCode !== undefined ? Boolean(rawFields.projectCode) : fb.fields.projectCode,
+    datetime: rawFields.datetime !== undefined ? Boolean(rawFields.datetime) : fb.fields.datetime,
+    unit: rawFields.unit !== undefined ? Boolean(rawFields.unit) : fb.fields.unit,
+    section: rawFields.section !== undefined ? Boolean(rawFields.section) : fb.fields.section,
+    stage: rawFields.stage !== undefined ? Boolean(rawFields.stage) : fb.fields.stage,
+    person: rawFields.person !== undefined ? Boolean(rawFields.person) : fb.fields.person,
+    gps: rawFields.gps !== undefined ? Boolean(rawFields.gps) : fb.fields.gps,
+    remark: rawFields.remark !== undefined ? Boolean(rawFields.remark) : fb.fields.remark,
+  };
+
+  const rawExtraKeys = Array.isArray(src.extraFieldKeys) ? src.extraFieldKeys : fb.extraFieldKeys || [];
+  const extraFieldKeys = Array.from(
+    new Set(rawExtraKeys.map((k) => String(k || '').trim().slice(0, 40)).filter(Boolean)),
+  ).slice(0, 8);
+
+  const rawCustom = Array.isArray(src.customFields) ? src.customFields : fb.customFields || [];
+  const customFields: Array<{ key: string; val: string }> = [];
+  for (let i = 0; i < rawCustom.length && customFields.length < 6; i += 1) {
+    const item = rawCustom[i];
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const key = String(rec.key ?? '').trim().slice(0, 16);
+    const val = String(rec.val ?? '').trim().slice(0, 40);
+    if (!key && !val) continue;
+    customFields.push({ key: key || '自定义', val: val || '-' });
+  }
+
+  return {
+    ok: true,
+    config: {
+      enabled: typeof src.enabled === 'boolean' ? src.enabled : fb.enabled,
+      style,
+      icon,
+      customLogoDataUrl,
+      showStamp: typeof src.showStamp === 'boolean' ? src.showStamp : fb.showStamp,
+      stampText: String(src.stampText !== undefined ? src.stampText : fb.stampText).trim().slice(0, 12) || '现场核验章',
+      position,
+      size,
+      opacity,
+      antiFake: typeof src.antiFake === 'boolean' ? src.antiFake : fb.antiFake,
+      titleOverride: String(src.titleOverride !== undefined ? src.titleOverride : fb.titleOverride).trim().slice(0, 32),
+      codeOverride: String(src.codeOverride !== undefined ? src.codeOverride : fb.codeOverride).trim().slice(0, 32),
+      fields,
+      extraFieldKeys,
+      customFields,
+    },
   };
 }
 

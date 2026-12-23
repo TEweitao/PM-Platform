@@ -47,11 +47,20 @@ function printPage() {
         <div style="font-size: 13px">编号：{{ record.record_no || '—' }}</div>
       </div>
 
-      <p><strong>致：</strong>{{ record.contractor || `${record.section_name || '相关'}施工单位` }}</p>
+      <p>
+        <strong>致：</strong>
+        <template v-if="Array.isArray((record.payload as Record<string, unknown>)?.notifySectionNames) && ((record.payload as Record<string, unknown>)?.notifySectionNames as string[]).length > 0">
+          {{ ((record.payload as Record<string, unknown>)?.notifySectionNames as string[]).join('、') }}
+        </template>
+        <template v-else>{{ record.contractor || `${record.section_name || '相关'}施工单位` }}</template>
+      </p>
       <p><strong>项目编号：</strong>{{ store.currentProject?.code }} &nbsp;&nbsp; <strong>日期：</strong>{{ record.record_date || '—' }}</p>
       <p><strong>通知主题：</strong>{{ record.title }}</p>
       <p v-if="(record.payload as Record<string, unknown>)?.clauseNo">
         <strong>依据条款：</strong>第 {{ (record.payload as Record<string, unknown>)?.clauseNo }} 条
+      </p>
+      <p v-if="(record.payload as Record<string, unknown>)?.penaltyStandard">
+        <strong>违约金标准：</strong>{{ (record.payload as Record<string, unknown>)?.penaltyStandard }}
       </p>
 
       <div style="border: 1px solid #222; padding: 14px; margin: 16px 0; min-height: 120px">

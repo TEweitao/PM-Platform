@@ -17,6 +17,7 @@ import {
   type ProjectSettings,
 } from '@pmp/shared';
 import { requireProjectModule, type AppContext } from '../core/context.js';
+import { checkUserRateLimit, inspectPromptSecurity, sanitizeUntrustedDrafts } from '../core/ai-guard.js';
 import { nowTimestamp, todayDate } from '../db/client.js';
 import {
   buildOpenAiTools,
@@ -359,6 +360,47 @@ export function registerAiAssistantRoutes(app: FastifyInstance, ctx: AppContext)
     };
 
     const startMs = Date.now();
+    const rate = checkUserRateLimit(auth.user.id, 'ai_chat', 25);
+    if (!rate.allowed) {
+      return reply.code(429).send({
+        ok: false,
+        code: 'RATE_LIMITED',
+        msg: `请求过于频繁，请在 ${rate.retryAfterSec} 秒后重试`,
+      });
+    }
+
+    // 输入侧安全边界预拦截（严禁系统级探测、越狱注入与无关指令触达 LLM）
+    if (message) {
+      const guard = inspectPromptSecurity(message, proj?.name);
+      if (!guard.allowed) {
+        await recordAiCallLog(ctx, {
+          projectId,
+          userId: auth.user.id,
+          scene: 'chat',
+          mode: 'guard_blocked',
+          model: 'ai-guard',
+          tools: [],
+          durationMs: Date.now() - startMs,
+          ok: true,
+          errorMsg: `${guard.category}: ${guard.reason}`,
+        });
+        return {
+          ok: true,
+          data: {
+            reply: guard.refusalReply,
+            blocked: true,
+            blockCategory: guard.category,
+            drafts: [],
+            candidates: [],
+            toolTrace: [],
+            mode: 'guard_blocked',
+            model: 'ai-guard',
+          },
+        };
+      }
+    }
+
+    const safeDrafts = sanitizeUntrustedDrafts(b.drafts);
     const hasGateway = aiCfg.enabled && Boolean(aiCfg.baseUrl && aiCfg.apiKey);
 
     // 未配置外部大模型网关：按策略走本地规则兜底或提示配置
@@ -411,8 +453,8 @@ export function registerAiAssistantRoutes(app: FastifyInstance, ctx: AppContext)
           : '回复风格：结构化清晰要点，简洁专业。',
       aiCfg.globalSystemPrompt ? `全局附加指令：${aiCfg.globalSystemPrompt}` : '',
       agentCfg.projectPromptHint ? `本项目专属口径：${agentCfg.projectPromptHint}` : '',
-      Array.isArray(b.drafts) && b.drafts.length
-        ? `当前界面未提交草稿（如用户要求修改请传 replaceDraftId）：${JSON.stringify(b.drafts.slice(0, 4))}`
+      safeDrafts.length
+        ? `当前界面未提交草稿（如用户要求修改请传 replaceDraftId）：${JSON.stringify(safeDrafts.slice(0, 4))}`
         : '',
     ]
       .filter(Boolean)
