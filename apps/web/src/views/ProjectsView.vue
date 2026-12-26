@@ -118,15 +118,20 @@ async function createProject() {
 
 const seedingDemo = ref(false);
 
-async function loadDemoProject() {
+async function loadDemoProject(refresh = false) {
   seedingDemo.value = true;
   try {
-    const res = await apiRequest<{ id: string; alreadyExists: boolean }>('/api/v1/projects/demo-seed', {
+    const res = await apiRequest<{ id: string; alreadyExists: boolean; refreshedModules?: string[] }>('/api/v1/projects/demo-seed', {
       method: 'POST',
-      body: {},
+      body: { refresh },
     });
     await store.loadProjects();
-    store.toast(res.alreadyExists ? '教学示例项目已存在，正在为您进入...' : '教学示例项目已生成！', 'ok');
+    if (res.alreadyExists && refresh) {
+      const cnt = res.refreshedModules?.length || 0;
+      store.toast(cnt > 0 ? `已为教学示例项目补齐 ${cnt} 个新模块数据！` : '教学示例项目已是最新完整数据', 'ok');
+    } else {
+      store.toast(res.alreadyExists ? '教学示例项目已存在，正在为您进入...' : '教学示例项目已生成！', 'ok');
+    }
     router.push(`/p/${res.id}/dashboard`);
   } catch (err) {
     store.toast((err as Error).message, 'err');
@@ -137,32 +142,37 @@ async function loadDemoProject() {
 </script>
 
 <template>
-  <div style="display: grid; gap: 16px">
-    <div class="card" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+  <div class="page-wrap">
+    <div class="page-head">
       <div>
-        <h2 style="margin: 0 0 4px">工程项目门户</h2>
-        <p style="margin: 0; color: var(--muted); font-size: 13px">
-          多项目独立隔离空间。您可以随时在空白状态新建通用工程项目并自定义其业务字段与结算规则。
-        </p>
+        <h2 class="page-title">项目门户</h2>
+        <div class="page-sub">多项目独立隔离空间，支持空白创建自定义字段项目或一键加载教学示例</div>
       </div>
-      <div style="display: flex; gap: 8px; flex-wrap: wrap">
-        <button class="btn" :disabled="seedingDemo" @click="loadDemoProject">
-          {{ seedingDemo ? '正在加载示例...' : '📘 一键加载教学示例项目' }}
+      <div class="toolbar-row">
+        <button class="btn" :disabled="seedingDemo" @click="loadDemoProject(false)">
+          {{ seedingDemo ? '正在加载...' : '加载教学示例' }}
         </button>
-        <button class="btn btn-primary" @click="openWizard">+ 新建工程项目</button>
+        <button
+          v-if="store.projects.some((p) => p.code === 'DEMO-2026-01')"
+          class="btn"
+          :disabled="seedingDemo"
+          @click="loadDemoProject(true)"
+        >
+          补齐示例数据
+        </button>
+        <button class="btn btn-primary" @click="openWizard">新建工程项目</button>
       </div>
     </div>
 
     <!-- 空白状态引导 -->
-    <div v-if="store.projects.length === 0" class="card" style="text-align: center; padding: 48px 20px">
-      <div style="font-size: 40px; margin-bottom: 10px">🏗️</div>
-      <h3 style="margin: 0 0 6px">当前暂无工程项目</h3>
-      <p style="margin: 0 0 18px; color: var(--muted)">
-        您可以从空白状态通过 4 步向导创建新项目，或直接一键加载内置的通用教学示例项目体验全流程。
+    <div v-if="store.projects.length === 0" class="card" style="text-align: center; padding: 56px 20px">
+      <h3 style="margin: 0 0 6px; font-size: 16px">当前暂无工程项目</h3>
+      <p style="margin: 0 0 20px; color: var(--muted); font-size: 13px">
+        您可以从空白状态通过 4 步向导创建新项目，或一键加载内置通用教学示例项目体验全流程。
       </p>
       <div style="display: flex; gap: 10px; justify-content: center; flex-wrap: wrap">
-        <button class="btn" :disabled="seedingDemo" @click="loadDemoProject">
-          {{ seedingDemo ? '正在加载示例...' : '📘 一键加载教学示例项目' }}
+        <button class="btn" :disabled="seedingDemo" @click="loadDemoProject(false)">
+          {{ seedingDemo ? '正在加载...' : '加载教学示例' }}
         </button>
         <button class="btn btn-primary" @click="openWizard">立即新建第一个项目</button>
       </div>

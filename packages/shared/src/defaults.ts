@@ -21,6 +21,7 @@ import type {
   WatermarkStyleId,
   WeatherPluginConfig,
 } from './types.js';
+import { createDefaultPlanningMethodParams, createDefaultReadinessRules } from './planning-skills.js';
 
 /** 默认作业单元通用自定义字段示例（新建项目可自由增删改） */
 export const DEFAULT_UNIT_FIELDS: CustomFieldDef[] = [
@@ -112,9 +113,14 @@ export function createDefaultWeatherConfig(): WeatherPluginConfig {
   };
 }
 
-/** 创建默认通用施工规划配置（纯通用工程维度，零行业硬编码） */
+/** 创建默认通用施工规划配置（纯通用工程维度，显性化全部方法参数与就绪检查） */
 export function createDefaultPlanningConfig(): ProjectPlanningConfig {
   return {
+    engineeringCategory: 'general',
+    defaultMethod: 'cpm_wbs',
+    defaultSkillId: 'skill_general_auto',
+    methodParams: createDefaultPlanningMethodParams(),
+    readinessRules: createDefaultReadinessRules(),
     difficultyFactors: [
       { key: 'amount', label: '估算造价权重', fieldKey: 'estimatedAmount', weight: 60, mode: 'numeric' },
       { key: 'drawings', label: '图纸份数权重', fieldKey: 'drawingCount', weight: 40, mode: 'numeric' },
@@ -314,6 +320,7 @@ export const AGENT_READ_TOOLS: Array<{ key: AgentReadToolKey; label: string; des
   { key: 'query_scheduled_tasks', label: '定时任务查询', desc: '查看当前用户可见的周期提醒与日报推送任务' },
   { key: 'search_user_manual', label: '内置使用手册检索', desc: '检索通用平台操作指南并提示当前角色权限边界' },
   { key: 'query_user_feedback', label: '反馈工单进度查询', desc: '查询本人或全项目反馈工单处理状态与回复' },
+  { key: 'query_construction_plan', label: '施工规划与关键路径查询', desc: '查询当前激活 WBS 计划、关键路径、偏差及就绪阻滞' },
 ];
 
 /** 可起草登记类型元数据 */
@@ -328,6 +335,7 @@ export const AGENT_WRITABLE_KINDS: Array<{ key: AiDraftKind; label: string; desc
   { key: 'unit_issue', label: '作业单元卡点登记', desc: '支持单元消歧并登记现场阻工或待协调卡点' },
   { key: 'scheduled_task', label: '定时任务创建', desc: '起草周期提醒、日报汇总或无头只读 AI 巡检任务' },
   { key: 'user_feedback', label: '问题反馈 / 建议提报', desc: '提报 Bug、功能建议或权限申请进入工单闭环' },
+  { key: 'construction_plan', label: 'AI 施工规划草案生成与落库', desc: '结合规划 Skill 与项目画像生成 WBS 排期草案并两段式落库' },
 ];
 
 /** 创建项目默认 Agent 业务配置 */
@@ -336,6 +344,8 @@ export function createDefaultProjectAgentConfig(): ProjectAgentConfig {
     chatEnabled: true,
     dashboardAgentEnabled: true,
     attachmentRecognitionEnabled: true,
+    planningAgentEnabled: true,
+    planningPromptHint: '',
     readTools: [
       'search_units',
       'query_boq',
@@ -348,6 +358,7 @@ export function createDefaultProjectAgentConfig(): ProjectAgentConfig {
       'query_scheduled_tasks',
       'search_user_manual',
       'query_user_feedback',
+      'query_construction_plan',
     ],
     writableKinds: [
       'meeting_bundle',
@@ -360,6 +371,7 @@ export function createDefaultProjectAgentConfig(): ProjectAgentConfig {
       'unit_issue',
       'scheduled_task',
       'user_feedback',
+      'construction_plan',
     ],
     projectPromptHint: '',
     quickPrompts: [

@@ -37,6 +37,16 @@ import { computeSectionPrepayMap } from './settlement.js';
 import { buildDailyBriefPreview } from './daily-schedule.js';
 import { searchUserManual } from './user-manual.js';
 import { createFeedbackInternal } from './feedback.js';
+import { applyPlanningDraftInternal } from './planning.js';
+import {
+  buildLocalSkillDraft,
+  buildProjectPlanningProfile,
+  computeCpmSchedule,
+  evaluateProjectReadiness,
+  listProjectPlanningSkills,
+  resolveMethodParams,
+} from './planning-engine.js';
+import { PlanningDraftSchema } from '@pmp/shared';
 
 /** 幂等提交缓存（clientRequestId -> 已提交结果与过期时间戳） */
 const COMMIT_IDEMPOTENT_CACHE = new Map<
@@ -91,6 +101,8 @@ export function resolveAvailableCapabilities(
       allowedReads.push(t);
     } else if (t === 'query_user_feedback' && perms.dashboard?.read) {
       allowedReads.push(t);
+    } else if (t === 'query_construction_plan' && (perms.progress?.read || perms.dashboard?.read)) {
+      allowedReads.push(t);
     }
   }
 
@@ -119,6 +131,8 @@ export function resolveAvailableCapabilities(
     } else if (w === 'scheduled_task' && perms.dashboard?.read) {
       allowedWrites.push(w);
     } else if (w === 'user_feedback' && perms.dashboard?.read) {
+      allowedWrites.push(w);
+    } else if (w === 'construction_plan' && perms.progress?.write) {
       allowedWrites.push(w);
     }
   }
@@ -486,6 +500,35 @@ export function buildOpenAiTools(readTools: AgentReadToolKey[], writableKinds: A
         name: 'query_user_feedback',
         description: '查询反馈工单的处理状态与管理员回复',
         parameters: { type: 'object', properties: {} },
+      },
+    });
+  }
+
+  if (readTools.includes('query_construction_plan')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'query_construction_plan',
+        description: '查询当前项目已激活的施工规划批次、关键路径任务、偏差与开工就绪阻滞情况',
+        parameters: { type: 'object', properties: {} },
+      },
+    });
+  }
+
+  if (writableKinds.includes('construction_plan')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'draft_construction_plan',
+        description: '依据本项目画像与内置/定制规划 Skill 生成结构化施工规划草案（两段式确认后落库）',
+        parameters: {
+          type: 'object',
+          properties: {
+            instruction: { type: 'string', description: '用户的规划或工期要求' },
+            skillId: { type: 'string', description: '可选指定的规划 Skill ID' },
+            planLevel: { type: 'string', enum: ['master', 'phase', 'rolling'] },
+          },
+        },
       },
     });
   }
@@ -1072,6 +1115,71 @@ export async function executeToolCall(
     };
   }
 
+  if (toolName === 'query_construction_plan') {
+    const batches = await ctx.db.query<Record<string, unknown>>(
+      `SELECT id, section_id, name, plan_type, plan_level, method, skill_id, baseline_version, start_date, end_date, unit_count
+       FROM plan_batches WHERE project_id = ? AND status = 'active' ORDER BY updated_at DESC`,
+      [projectId],
+    );
+    const scopedBatches = batches.filter((b) => ctx.rbac.isSectionAllowed(access, String(b.section_id)));
+    const criticalTasks = scopedBatches.length
+      ? await ctx.db.query<Record<string, unknown>>(
+          `SELECT work_unit_name, planned_start_date, planned_end_date, planned_days
+           FROM plan_items WHERE batch_id = ? AND is_critical = 1 ORDER BY seq_order ASC LIMIT 12`,
+          [String(scopedBatches[0].id)],
+        )
+      : [];
+    const readiness = await evaluateProjectReadiness(ctx, projectId, access.sectionScopes, settings);
+    return {
+      label: '查询施工规划与就绪度',
+      summary: `激活批次 ${scopedBatches.length} 个，就绪 ${readiness.summary.ready}/${readiness.summary.total}，阻滞 ${readiness.summary.blocked}`,
+      resultForLlm: { activeBatches: scopedBatches, criticalTasks, readinessSummary: readiness.summary },
+    };
+  }
+
+  if (toolName === 'draft_construction_plan') {
+    const profile = await buildProjectPlanningProfile(ctx, projectId, access.sectionScopes);
+    const skills = await listProjectPlanningSkills(ctx, projectId);
+    const skill =
+      skills.find((s) => s.id === String(args.skillId || profile.recommendedSkillId)) ||
+      skills.find((s) => s.enabled) ||
+      skills[0];
+    const params = resolveMethodParams(settings, skill.defaultParams);
+    const { draft } = buildLocalSkillDraft(profile, skill, params, {
+      planLevel: (args.planLevel as 'master' | 'phase' | 'rolling') || 'phase',
+      message: String(args.instruction || ''),
+    });
+    const cpm = computeCpmSchedule(draft.tasks, draft.startDate, {
+      criticalFloatThresholdDays: params.cpm_wbs.criticalFloatThresholdDays,
+    });
+    const card: AiDraftCard = {
+      draftId: makeDraftId(args.replaceDraftId ? String(args.replaceDraftId) : undefined),
+      clientRequestId: makeClientRequestId(),
+      kind: 'construction_plan',
+      title: `施工规划草案：${draft.name}`,
+      summary: `${skill.name} · ${cpm.tasks.length} 项任务 · 关键路径 ${cpm.criticalCount} 项（${cpm.startDate} ~ ${cpm.endDate}）`,
+      data: {
+        draft,
+        lockAsBaseline: true,
+        preview: {
+          method: draft.method,
+          skillName: skill.name,
+          taskCount: cpm.tasks.length,
+          criticalCount: cpm.criticalCount,
+          startDate: cpm.startDate,
+          endDate: cpm.endDate,
+          totalDays: cpm.totalDays,
+        },
+      },
+    };
+    return {
+      label: '起草施工规划',
+      summary: `已生成「${draft.name}」（${cpm.tasks.length} 项任务，关键路径 ${cpm.criticalCount} 项）`,
+      draft: card,
+      resultForLlm: { draftId: card.draftId, preview: card.data.preview },
+    };
+  }
+
   if (toolName === 'draft_user_feedback') {
     const draft: AiDraftCard = {
       draftId: makeDraftId(args.replaceDraftId ? String(args.replaceDraftId) : undefined),
@@ -1436,6 +1544,20 @@ export async function commitAiDraft(
     createdIds.push(created.id);
     summary = `已提交反馈工单 [${created.feedbackNo}]：${created.title}`;
     jumpUrl = `/p/${projectId}/dashboard`;
+  } else if (input.kind === 'construction_plan') {
+    const d = input.data;
+    const rawDraft = d.draft && typeof d.draft === 'object' ? d.draft : d;
+    const parsed = PlanningDraftSchema.safeParse(rawDraft);
+    if (!parsed.success) {
+      throw new Error(`400:规划草案校验失败：${parsed.error.issues[0]?.message || ''}`);
+    }
+    const applied = await applyPlanningDraftInternal(ctx, projectId, user.id, access.sectionScopes, {
+      draft: parsed.data,
+      lockAsBaseline: Boolean(d.lockAsBaseline ?? true),
+    });
+    createdIds.push(applied.batchId);
+    summary = `已落库施工规划「${applied.name}」V${applied.baselineVersion}（${applied.taskCount} 项任务，关键路径 ${applied.criticalCount} 项）`;
+    jumpUrl = `/p/${projectId}/planning`;
   }
 
   await writeAuditLog(ctx.db, {

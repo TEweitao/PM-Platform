@@ -167,6 +167,40 @@ async function runLocalFallbackChat(
     };
   }
 
+  if (/(生成|制定|起草|做个?|编制).{0,8}(施工规划|排期|基准计划|流水计划|进度计划)/.test(text) && writableKinds.includes('construction_plan')) {
+    const out = await executeToolCall(
+      ctx,
+      projectId,
+      access,
+      settings,
+      'draft_construction_plan',
+      { instruction: text },
+      attachmentCtx,
+    );
+    if (out.draft) drafts.push(out.draft);
+    toolTrace.push({ tool: 'draft_construction_plan', label: out.label, ok: true, summary: out.summary });
+    return {
+      reply: `已结合本项目画像与推荐规划 Skill 生成结构化 **施工规划草案**。\n点击 **「确认提交」** 即可落库为基准计划并联动横道图与序时曲线，或前往「施工规划」工作台进行多轮对话精调。`,
+      drafts,
+      candidates,
+      toolTrace,
+    };
+  }
+
+  if (/施工规划|关键路径|流水施工|排期|就绪度|开工就绪/.test(text) && readTools.includes('query_construction_plan')) {
+    const out = await executeToolCall(ctx, projectId, access, settings, 'query_construction_plan', {}, attachmentCtx);
+    toolTrace.push({ tool: 'query_construction_plan', label: out.label, ok: true, summary: out.summary });
+    const rd = out.resultForLlm.readinessSummary as { total: number; ready: number; warn: number; blocked: number };
+    const batches = (out.resultForLlm.activeBatches as Array<{ name: string; method: string; start_date: string; end_date: string; baseline_version: number }>) || [];
+    const lines = [
+      `### 当前施工规划概览`,
+      `- 激活计划批次：**${batches.length}** 个`,
+      ...batches.map((b) => `  - **${b.name}**（V${b.baseline_version || 1} · ${b.method} · ${b.start_date} ~ ${b.end_date}）`),
+      `- 作业单元开工就绪度：就绪 **${rd?.ready ?? 0}** / 预警 **${rd?.warn ?? 0}** / 阻滞 **${rd?.blocked ?? 0}**（共 ${rd?.total ?? 0}）`,
+    ];
+    return { reply: lines.join('\n'), drafts, candidates, toolTrace };
+  }
+
   if (/反馈|报\s*bug|报错|提建议|优化建议|权限申请/i.test(text) && writableKinds.includes('user_feedback')) {
     const isBug = /bug|报错|异常|错误/i.test(text);
     const out = await executeToolCall(

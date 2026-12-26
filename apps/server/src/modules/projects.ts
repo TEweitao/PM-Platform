@@ -12,8 +12,11 @@ import {
   DEFAULT_DASHBOARD_LAYOUT,
   PROJECT_ROLE_LABELS,
   createDefaultPhotoWatermarkConfig,
+  createDefaultPlanningConfig,
+  createDefaultProjectAgentConfig,
   createDefaultProjectSettings,
   createDefaultRolePermissions,
+  createDefaultWeatherConfig,
   sanitizePhotoWatermarkConfig,
   type ModuleKey,
   type ProjectRoleCode,
@@ -91,21 +94,85 @@ const createProjectSchema = z.object({
     .optional(),
 });
 
+/** 规范化历史项目 settings_json，确保所有新增子模块配置均具备安全默认值 */
+function normalizeProjectSettings(raw?: Partial<ProjectSettings> | null): ProjectSettings {
+  const def = createDefaultProjectSettings();
+  const src = raw || {};
+  const defAgent = createDefaultProjectAgentConfig();
+  const defWm = createDefaultPhotoWatermarkConfig();
+  const defWeather = createDefaultWeatherConfig();
+  const defPlan = createDefaultPlanningConfig();
+  return {
+    ...def,
+    ...src,
+    boqCoreLabels: { ...def.boqCoreLabels, ...(src.boqCoreLabels || {}) },
+    stageConfig: {
+      stages: Array.isArray(src.stageConfig?.stages) && src.stageConfig.stages.length > 0 ? src.stageConfig.stages : def.stageConfig.stages,
+      completedStages: Array.isArray(src.stageConfig?.completedStages) && src.stageConfig.completedStages.length > 0 ? src.stageConfig.completedStages : def.stageConfig.completedStages,
+    },
+    settlementRates: { ...def.settlementRates, ...(src.settlementRates || {}) },
+    unitFields: Array.isArray(src.unitFields) ? src.unitFields : def.unitFields,
+    boqFields: Array.isArray(src.boqFields) ? src.boqFields : def.boqFields,
+    milestonePercents: Array.isArray(src.milestonePercents) && src.milestonePercents.length > 0 ? src.milestonePercents : def.milestonePercents,
+    enabledModules: Array.isArray(src.enabledModules) && src.enabledModules.length > 0 ? src.enabledModules : def.enabledModules,
+    agent: {
+      ...defAgent,
+      ...(src.agent || {}),
+      readTools: Array.isArray(src.agent?.readTools) ? src.agent.readTools : defAgent.readTools,
+      writableKinds: Array.isArray(src.agent?.writableKinds) ? src.agent.writableKinds : defAgent.writableKinds,
+      quickPrompts: Array.isArray(src.agent?.quickPrompts) ? src.agent.quickPrompts : defAgent.quickPrompts,
+    },
+    watermark: {
+      ...defWm,
+      ...(src.watermark || {}),
+      fields: { ...defWm.fields, ...(src.watermark?.fields || {}) },
+      extraFieldKeys: Array.isArray(src.watermark?.extraFieldKeys) ? src.watermark.extraFieldKeys : defWm.extraFieldKeys,
+      customFields: Array.isArray(src.watermark?.customFields) ? src.watermark.customFields : defWm.customFields,
+    },
+    weather: { ...defWeather, ...(src.weather || {}) },
+    planning: {
+      ...defPlan,
+      ...(src.planning || {}),
+      methodParams: {
+        cpm_wbs: { ...defPlan.methodParams!.cpm_wbs, ...(src.planning?.methodParams?.cpm_wbs || {}) },
+        flow_section: { ...defPlan.methodParams!.flow_section, ...(src.planning?.methodParams?.flow_section || {}) },
+        parallel_batch: { ...defPlan.methodParams!.parallel_batch, ...(src.planning?.methodParams?.parallel_batch || {}) },
+        milestone_pull: { ...defPlan.methodParams!.milestone_pull, ...(src.planning?.methodParams?.milestone_pull || {}) },
+      },
+      readinessRules: {
+        ...defPlan.readinessRules!,
+        ...(src.planning?.readinessRules || {}),
+        customChecks: Array.isArray(src.planning?.readinessRules?.customChecks)
+          ? src.planning.readinessRules.customChecks
+          : defPlan.readinessRules!.customChecks,
+      },
+      difficultyFactors: Array.isArray(src.planning?.difficultyFactors) && src.planning.difficultyFactors.length > 0
+        ? src.planning.difficultyFactors
+        : defPlan.difficultyFactors,
+      defaultProcess: { ...defPlan.defaultProcess, ...(src.planning?.defaultProcess || {}) },
+    },
+  };
+}
+
 /** 合并部分项目配置到完整默认配置 */
 function mergeProjectSettings(base: ProjectSettings, patch?: Partial<ProjectSettings>): ProjectSettings {
-  if (!patch) return base;
-  return {
-    ...base,
+  const normBase = normalizeProjectSettings(base);
+  if (!patch) return normBase;
+  return normalizeProjectSettings({
+    ...normBase,
     ...patch,
-    boqCoreLabels: { ...base.boqCoreLabels, ...(patch.boqCoreLabels || {}) },
-    stageConfig: patch.stageConfig || base.stageConfig,
-    settlementRates: { ...base.settlementRates, ...(patch.settlementRates || {}) },
-    unitFields: patch.unitFields || base.unitFields,
-    boqFields: patch.boqFields || base.boqFields,
-    milestonePercents: patch.milestonePercents || base.milestonePercents,
-    enabledModules: patch.enabledModules || base.enabledModules,
-    watermark: patch.watermark || base.watermark || createDefaultPhotoWatermarkConfig(),
-  };
+    boqCoreLabels: { ...normBase.boqCoreLabels, ...(patch.boqCoreLabels || {}) },
+    stageConfig: patch.stageConfig || normBase.stageConfig,
+    settlementRates: { ...normBase.settlementRates, ...(patch.settlementRates || {}) },
+    unitFields: patch.unitFields || normBase.unitFields,
+    boqFields: patch.boqFields || normBase.boqFields,
+    milestonePercents: patch.milestonePercents || normBase.milestonePercents,
+    enabledModules: patch.enabledModules || normBase.enabledModules,
+    agent: patch.agent ? { ...normBase.agent!, ...patch.agent } : normBase.agent,
+    watermark: patch.watermark ? { ...normBase.watermark!, ...patch.watermark } : normBase.watermark,
+    weather: patch.weather ? { ...normBase.weather!, ...patch.weather } : normBase.weather,
+    planning: patch.planning ? { ...normBase.planning!, ...patch.planning } : normBase.planning,
+  });
 }
 
 export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -144,7 +211,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
           qualityStandard: r.quality_standard,
           warrantyPeriod: r.warranty_period,
           status: r.status,
-          settings: JSON.parse(String(r.settings_json || '{}')) as ProjectSettings,
+          settings: normalizeProjectSettings(JSON.parse(String(r.settings_json || '{}')) as ProjectSettings),
           sectionCount: Number(secCnt?.cnt ?? 0),
           unitCount: Number(unitCnt?.cnt ?? 0),
           myRole: user.isSuperAdmin ? 'owner_admin' : String(r.member_role || 'contractor_doc'),
@@ -300,7 +367,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
           qualityStandard: r.quality_standard,
           warrantyPeriod: r.warranty_period,
           status: r.status,
-          settings: JSON.parse(String(r.settings_json || '{}')) as ProjectSettings,
+          settings: normalizeProjectSettings(JSON.parse(String(r.settings_json || '{}')) as ProjectSettings),
         },
         access: auth.access,
       },

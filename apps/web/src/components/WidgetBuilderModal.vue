@@ -14,6 +14,7 @@ import {
   type WidgetQuerySpec,
 } from '@pmp/shared';
 import { apiRequest } from '../api/client';
+import { clonePlain } from '../utils/clone';
 import DashboardWidgetRenderer, { type DashboardMetricsPayload } from './DashboardWidgetRenderer.vue';
 
 const props = defineProps<{
@@ -48,8 +49,8 @@ const draft = reactive<DashboardWidgetConfig>({
   colSpan: props.initialWidget?.colSpan || 6,
   tone: props.initialWidget?.tone || 'brand',
   metricKey: props.initialWidget?.metricKey,
-  query: structuredClone(props.initialWidget?.query || defaultQuery),
-  visual: structuredClone(
+  query: clonePlain(props.initialWidget?.query || defaultQuery),
+  visual: clonePlain(
     props.initialWidget?.visual || { orientation: 'vertical', donut: true, area: false, unit: '', targetValue: undefined },
   ),
 });
@@ -130,7 +131,7 @@ function removeFilter(idx: number) {
 }
 
 function submitSave() {
-  const out = structuredClone(draft);
+  const out = clonePlain(draft);
   if (out.type === 'schedule_curve') {
     out.metricKey = 'schedule_curve';
     delete out.query;

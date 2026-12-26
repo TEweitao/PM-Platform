@@ -42,7 +42,7 @@ const props = defineProps<{
   queryResult?: WidgetQueryResult | null;
 }>();
 
-const PALETTE = ['#165dff', '#00b42a', '#722ed1', '#ff7d00', '#0fc6c2', '#f53f3f'];
+const PALETTE = ['#0b57d0', '#137333', '#5f6368', '#b06000', '#1a73e8', '#c5221f'];
 const TONE_COLOR: Record<string, string> = {
   brand: 'var(--brand)',
   ok: 'var(--ok)',
@@ -288,11 +288,6 @@ const curveModel = computed(() => {
 
 <template>
   <div class="card" style="height: 100%; display: flex; flex-direction: column; position: relative; overflow: hidden">
-    <div
-      v-if="widget.type === 'kpi_card' || widget.type === 'gauge_ring'"
-      :style="{ position: 'absolute', top: 0, left: 0, right: 0, height: '3px', background: TONE_COLOR[widget.tone || 'brand'] }"
-    />
-
     <div class="card-header" style="margin-bottom: 10px">
       <div>
         <h4 class="card-title">{{ widget.title }}</h4>

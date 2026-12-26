@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.6.0] - 2026-12-26
+
+重构通用施工规划中心为「可配置规划 Skill 存档 + 显性方法参数 + 确定性 CPM 引擎 + 交互式 AI 规划师」架构，并一次性补齐教学示例项目 `DEMO-2026-01` 在 `v0.2.0`–`v0.6.0` 的全部模块演示数据。
+
+### Added
+- **Material Design 3（M3）全局 UI 统一与信息架构规整**：
+  - 全面切换为浅色 Tonal Navigation Drawer（`#f0f4f9` + `#d3e3fd` 选中胶囊）、单一 Google Blue `#0b57d0` 主色与低饱和语义色，新增离线零依赖 `<MdIcon />` 线性 SVG 图标库，清零导航/Tab/按钮彩色 Emoji；
+  - 全局锁定交互控件数学统一高度（标准 `36px` / 紧凑 `30px` / Tab `40px` / 顶栏 `56px`），彻底解决高低错落与按钮文字折行；
+  - 主菜单由 12 项精简为清晰的 3 组 7+1 结构（合并 `里程碑` → `计划与排期`、`日报与调度` → `现场执行`、`Agent 配置中心` → `系统管理` 并保留旧路由重定向）；
+  - `项目设置` 与 `系统管理` 统一升级为 Google Console 风格左侧二级分组导航（告别 11 个横排折行 Tab），`合同与台账` 收口为 4 组一级 Tab + 轻分类胶囊，全站单页平铺 Tab 严格 ≤ 4 个。
+- **规划方法 Skill 体系与不可变出厂预设存档**（`packages/shared/src/planning-skills.ts`、`planning_skills` 表）：
+  - 内置 7 套纯通用国标工程分类 Skill，覆盖 6 大工程大类（房建、市政管网/道路、机电智能化、维修改造、分布式多点位、通用综合）与 4 类核心规划方法（关键路径法 `cpm_wbs`、流水施工法 `flow_section`、多作业面并行批排法 `parallel_batch`、里程碑倒排拉动法 `milestone_pull`）；
+  - 支持项目内在线编辑、克隆、新建自定义 Skill、内置 Skill 防误删保护及一键 **「恢复预设存档」**。
+- **显性化可调参数与通用开工就绪检查工具**（`PlanningConfigPanel.vue`）：
+  - 4 类规划方法的全部可调参数及就绪检查规则（有效许可、图纸到位、高危卡点清零与自定义准入项）全部显性化到「项目设置 → 📐 施工规划与 Skill」配置中心，支持一键恢复出厂默认参数；
+  - 替代原硬编码“许可冻结天数”假设，自动联动台账、图纸与未闭环卡点实时评估单元就绪状态（就绪/预警/阻滞）。
+- **确定性 CPM 排期引擎与交互式 AI 规划师**（`planning-engine.ts`、`PlanningView.vue`）：
+  - LLM 仅输出经 Zod 校验的结构化草案，日期、FS/SS 依赖、循环断环保护、关键路径、总时差与倒排缺口均由后端确定性 CPM 引擎计算；
+  - 重构 `/p/:projectId/planning` 为「AI 规划师 + 交互式 WBS 横道图」双栏工作台，支持多轮自然语言微调、参数面板即时调优、两段式确认锁定基线及行内编辑工期自动级联重算；
+  - 全局悬浮 AI 助手同步打通 `query_construction_plan` 与 `construction_plan` 两段式草稿卡片（12 只读 + 11 草稿工具）。
+- **教学示例项目 `DEMO-2026-01` 全模块补齐与一键升级**：
+  - 补齐总览 `schedule_curve` 序时曲线卡片、文档签章 2.0（2 套模板 + 2 枚透明 PNG 示例章 + 1 份带 `VER-` 防伪核验码演示件）、日报/卡点/定时任务与日志、进度流水、照片水印预配、自定义角色、反馈工单、外部同步连接器模板与 S01/S02 WBS 基准计划；
+  - 项目门户新增「🔄 补齐/升级示例数据」入口，支持存量本地库幂等刷新。
+
+### Fixed
+- **修复项目设置与系统配置页签大面积空白问题**：
+  - 新增 `apps/web/src/utils/clone.ts`（`clonePlain`），替换前端 8 个文件 14 处对 Vue 3 响应式 `Proxy` 直接调用原生 `structuredClone` 引发的 `DataCloneError`，消除 `loadAll()` 同步中断导致多个配置页签空白的根因；
+  - 服务端 `apps/server/src/modules/projects.ts` 新增 `normalizeProjectSettings`，统一为历史项目 `settings_json` 补齐缺失的新版配置子对象默认值（`agent`/`watermark`/`weather`/`planning`/`settlementRates` 等）；
+  - 加固项目设置、系统管理、Agent 配置中心三大视图的 `Promise.allSettled` 局部容错与加载/重试状态提示，独立挂载 `AgentConfigView`，杜绝单接口异常导致的静默白屏。
+
 ## [v0.5.0] - 2026-12-23
 
 v0.2.0–v0.5.0 演进路线图收官版本：上线通用施工规划引擎、第 10 类驾驶舱组件「序时进度警戒线」、插件化天气适配器、通用外部云表格/Webhook 同步连接器与外部扩展插槽上下文透传。

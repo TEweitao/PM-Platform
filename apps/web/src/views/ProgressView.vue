@@ -9,6 +9,7 @@ import { createDefaultPhotoWatermarkConfig, type ProjectSettings } from '@pmp/sh
 import { apiRequest, apiUpload, authorizedUrl } from '../api/client';
 import { useAppStore } from '../stores/app';
 import ImageViewer, { type ViewerMediaItem } from '../components/ImageViewer.vue';
+import DailyScheduleView from './DailyScheduleView.vue';
 import { applyPhotoWatermarkToFile } from '../utils/photo-watermark';
 
 const route = useRoute();
@@ -16,7 +17,17 @@ const store = useAppStore();
 const projectId = computed(() => String(route.params.projectId));
 const settings = computed<ProjectSettings>(() => store.currentProject?.settings || ({} as ProjectSettings));
 
-const activeTab = ref<'units' | 'qty'>('units');
+type ExecTab = 'units' | 'qty' | 'daily' | 'tasks';
+const VALID_EXEC_TABS: ExecTab[] = ['units', 'qty', 'daily', 'tasks'];
+const initExecTab = String(route.query.tab || 'units') as ExecTab;
+const activeTab = ref<ExecTab>(VALID_EXEC_TABS.includes(initExecTab) ? initExecTab : 'units');
+watch(
+  () => route.query.tab,
+  (t) => {
+    const k = String(t || '') as ExecTab;
+    if (VALID_EXEC_TABS.includes(k)) activeTab.value = k;
+  },
+);
 const units = ref<Array<Record<string, unknown>>>([]);
 const baselines = ref<Array<Record<string, unknown>>>([]);
 const selectedIds = ref<string[]>([]);
@@ -147,17 +158,26 @@ async function reportQty(baselineId: string) {
 </script>
 
 <template>
-  <div class="card" style="display: grid; gap: 14px">
-    <div class="tabs">
-      <button class="tab-btn" :class="{ active: activeTab === 'units' }" @click="activeTab = 'units'">
-        {{ settings.unitLabel || '作业单元' }}进度与影像
-      </button>
-      <button class="tab-btn" :class="{ active: activeTab === 'qty' }" @click="activeTab = 'qty'">
-        工程量累计填报
-      </button>
+  <div class="page-wrap">
+    <div class="page-head">
+      <div>
+        <h2 class="page-title">现场执行</h2>
+        <div class="page-sub">统一推进作业单元阶段、影像水印上传、工程量填报、日报卡点与定时巡检</div>
+      </div>
     </div>
 
-    <div v-if="activeTab === 'units'" style="display: grid; gap: 12px">
+    <div class="card" style="display: grid; gap: 14px">
+      <div class="tabs" style="margin-bottom: 0">
+        <button class="tab-btn" :class="{ active: activeTab === 'units' }" @click="activeTab = 'units'">单元进度与影像</button>
+        <button class="tab-btn" :class="{ active: activeTab === 'qty' }" @click="activeTab = 'qty'">工程量填报</button>
+        <button class="tab-btn" :class="{ active: activeTab === 'daily' }" @click="activeTab = 'daily'">日报与卡点</button>
+        <button class="tab-btn" :class="{ active: activeTab === 'tasks' }" @click="activeTab = 'tasks'">定时巡检</button>
+      </div>
+
+      <DailyScheduleView v-if="activeTab === 'daily'" embedded-mode="daily" />
+      <DailyScheduleView v-else-if="activeTab === 'tasks'" embedded-mode="tasks" />
+
+      <div v-else-if="activeTab === 'units'" style="display: grid; gap: 12px">
       <div
         v-if="store.canWrite('progress')"
         style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--fill-2); padding: 10px; border-radius: 8px"
@@ -287,5 +307,6 @@ async function reportQty(baselineId: string) {
     </div>
 
     <ImageViewer v-if="viewerItems" :items="viewerItems" @close="viewerItems = null" />
+    </div>
   </div>
 </template>

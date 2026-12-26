@@ -10,7 +10,10 @@ import {
   DEFAULT_DASHBOARD_LAYOUT,
   calcAdvanceTotal,
   computeSettlementPayment,
+  createDefaultPlanningConfig,
+  createDefaultPlanningMethodParams,
   createDefaultProjectSettings,
+  createDefaultReadinessRules,
   createDefaultRolePermissions,
   round2,
   type DashboardLayout,
@@ -19,6 +22,14 @@ import {
 import { nowTimestamp } from '../db/client.js';
 import { requireUser, writeAuditLog, type AppContext } from '../core/context.js';
 import { syncMilestonesInternal } from './milestones.js';
+import { applyPlanningDraftInternal } from './planning.js';
+import { buildLocalSkillDraft, buildProjectPlanningProfile, listProjectPlanningSkills } from './planning-engine.js';
+
+/** 1x1 有效 PNG 载荷（供教学示例电子章，保证 pdf-lib 与浏览器图片均正常解码） */
+const DEMO_SEAL_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
 
 /** 构造基于当前日期偏移的 YYYY-MM-DD 日期字符串，保证示例预警永远具有真实时效性 */
 function offsetDate(daysFromToday: number): string {
@@ -84,6 +95,21 @@ export function getDemoDataset() {
         includeInTemplate: true,
       },
     ],
+    watermark: {
+      ...baseSettings.watermark!,
+      enabled: true,
+      style: 'minimal',
+      extraFieldKeys: ['zone_area'],
+      customFields: [{ key: '示范标识', val: '通用教学示例' }],
+    },
+    planning: {
+      ...createDefaultPlanningConfig(),
+      engineeringCategory: 'municipal_linear',
+      defaultMethod: 'flow_section',
+      defaultSkillId: 'skill_flow_municipal',
+      methodParams: createDefaultPlanningMethodParams(),
+      readinessRules: createDefaultReadinessRules(),
+    },
   };
 
   const sections = [
@@ -233,7 +259,7 @@ export function registerDemoRoutes(app: FastifyInstance, ctx: AppContext): void 
     const user = await requireUser(ctx, req, reply);
     if (!user) return;
 
-    const b = (req.body || {}) as { forceNew?: boolean };
+    const b = (req.body || {}) as { forceNew?: boolean; refresh?: boolean };
     const ds = getDemoDataset();
 
     let projectCode = ds.project.code;
@@ -243,7 +269,14 @@ export function registerDemoRoutes(app: FastifyInstance, ctx: AppContext): void 
         [projectCode],
       );
       if (existing) {
-        return { ok: true, data: { id: existing.id, code: existing.code, name: existing.name, alreadyExists: true } };
+        let refreshedModules: string[] = [];
+        if (b.refresh) {
+          refreshedModules = await seedDemoEnhancedModules(ctx, existing.id, user.id, ds);
+        }
+        return {
+          ok: true,
+          data: { id: existing.id, code: existing.code, name: existing.name, alreadyExists: true, refreshedModules },
+        };
       }
     } else {
       projectCode = `${ds.project.code}-${Date.now().toString(36).slice(-4).toUpperCase()}`;
@@ -655,6 +688,9 @@ export function registerDemoRoutes(app: FastifyInstance, ctx: AppContext): void 
     // 同步里程碑实时达成状态
     await syncMilestonesInternal(ctx, projectId);
 
+    // 幂等补齐 v0.2.0~v0.6.0 全模块教学示例数据
+    await seedDemoEnhancedModules(ctx, projectId, user.id, ds);
+
     await writeAuditLog(ctx.db, {
       projectId,
       userId: user.id,
@@ -666,4 +702,354 @@ export function registerDemoRoutes(app: FastifyInstance, ctx: AppContext): void 
 
     return { ok: true, data: { id: projectId, code: projectCode, name: ds.project.name, alreadyExists: false } };
   });
+}
+
+/**
+ * 幂等补齐教学示例项目在 v0.2.0~v0.6.0 新增模块中的完整演示内容
+ */
+export async function seedDemoEnhancedModules(
+  ctx: AppContext,
+  projectId: string,
+  userId: string,
+  ds = getDemoDataset(),
+): Promise<string[]> {
+  const filled: string[] = [];
+  const now = nowTimestamp();
+  const today = new Date().toISOString().slice(0, 10);
+
+  const sections = await ctx.db.query<{ id: string; code: string; name: string }>(
+    'SELECT id, code, name FROM sections WHERE project_id = ? ORDER BY code ASC',
+    [projectId],
+  );
+  const s01 = sections.find((s) => s.code === 'S01') || sections[0];
+  const s02 = sections.find((s) => s.code === 'S02') || sections[1] || s01;
+
+  // 1) 项目设置补齐 watermark 与 planning
+  const projRow = await ctx.db.queryOne<{ settings_json: string }>('SELECT settings_json FROM projects WHERE id = ?', [projectId]);
+  const curSettings = JSON.parse(projRow?.settings_json || '{}') as ProjectSettings;
+  let settingsChanged = false;
+  if (!curSettings.planning?.methodParams) {
+    curSettings.planning = ds.settings.planning;
+    settingsChanged = true;
+  }
+  if (!curSettings.watermark?.extraFieldKeys?.length) {
+    curSettings.watermark = ds.settings.watermark;
+    settingsChanged = true;
+  }
+  if (settingsChanged) {
+    await ctx.db.run('UPDATE projects SET settings_json = ?, updated_at = ? WHERE id = ?', [
+      JSON.stringify(curSettings),
+      now,
+      projectId,
+    ]);
+    filled.push('settings_v06');
+  }
+
+  // 2) 总览驾驶舱追加第 10 类「序时进度警戒线」卡片
+  const dash = await ctx.db.queryOne<{ id: string; layout_json: string }>(
+    'SELECT id, layout_json FROM project_dashboards WHERE project_id = ? AND is_default = 1',
+    [projectId],
+  );
+  if (dash) {
+    const layout = JSON.parse(dash.layout_json || '{"version":1,"widgets":[]}') as DashboardLayout;
+    if (!layout.widgets.some((w) => w.type === 'schedule_curve')) {
+      layout.widgets.push({
+        id: 'w_schedule_curve',
+        type: 'schedule_curve',
+        title: '序时进度警戒线（计划 / 实际 / 警戒线）',
+        colSpan: 12,
+        metricKey: 'schedule_curve',
+        tone: 'brand',
+      });
+      await ctx.db.run('UPDATE project_dashboards SET layout_json = ?, updated_at = ? WHERE id = ?', [
+        JSON.stringify(layout),
+        now,
+        dash.id,
+      ]);
+      filled.push('dashboard_schedule_curve');
+    }
+  }
+
+  // 3) 补齐作业区段阶段日期与进度流水
+  const logCnt = await ctx.db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM unit_progress_logs WHERE project_id = ?', [projectId]);
+  if (Number(logCnt?.cnt || 0) === 0) {
+    const units = await ctx.db.query<{ id: string; code: string; current_stage: string }>(
+      'SELECT id, code, current_stage FROM work_units WHERE project_id = ? ORDER BY code ASC',
+      [projectId],
+    );
+    for (const u of units) {
+      const uDef = ds.units.find((x) => x.code === u.code);
+      if (!uDef || u.current_stage === '未开工') continue;
+      const startStr = ds.offsetDate(uDef.start);
+      const endStr = ds.offsetDate(Math.min(uDef.end, 0));
+      const stageDates: Record<string, string> = {
+        施工准备: startStr,
+        主体施工: ds.offsetDate(Math.round((uDef.start + Math.min(uDef.end, 0)) / 2)),
+      };
+      stageDates[u.current_stage] = endStr;
+      await ctx.db.run('UPDATE work_units SET stage_dates_json = ? WHERE id = ?', [JSON.stringify(stageDates), u.id]);
+      await ctx.db.run(
+        `INSERT INTO unit_progress_logs (id, project_id, work_unit_id, from_stage, to_stage, is_reset, team_name, remark, operator_id, created_at)
+         VALUES (?, ?, ?, '未开工', ?, 0, '示例施工队', '教学示例进度推进记录', ?, ?)`,
+        [crypto.randomUUID(), projectId, u.id, u.current_stage, userId, `${endStr} 10:00:00`],
+      );
+    }
+    filled.push('progress_logs');
+  }
+
+  // 4) 文档与签章中心 2.0：2 套通用 HTML 模板 + 2 枚示例透明 PNG 电子章 + 1 份带 VER- 核验码演示件
+  const tplCnt = await ctx.db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM doc_templates WHERE project_id = ?', [projectId]);
+  let demoTplId = '';
+  let demoSealId = '';
+  if (Number(tplCnt?.cnt || 0) === 0) {
+    demoTplId = crypto.randomUUID();
+    const tpl2Id = crypto.randomUUID();
+    const contactHtml = `<div style="font-family:SimSun,serif;padding:28px;line-height:1.8">
+      <h2 style="text-align:center">工程工作联系单</h2>
+      <p><strong>项目名称：</strong>{{project.name}} &nbsp;&nbsp; <strong>文号：</strong>{{doc.no}}</p>
+      <p><strong>涉及标段：</strong>{{section.name}}</p>
+      <div style="border:1px solid #333;padding:14px;min-height:120px">{{custom.content}}</div>
+      <p style="margin-top:40px;text-align:right">发包单位盖章：{{%seal:owner}}</p>
+    </div>`;
+    const changeHtml = `<div style="font-family:SimSun,serif;padding:28px;line-height:1.8">
+      <h2 style="text-align:center">工程变更审核签认单</h2>
+      <p><strong>项目名称：</strong>{{project.name}} &nbsp;&nbsp; <strong>变更金额：</strong>{{ledger.amount}} 元</p>
+      <p><strong>审核事项：</strong>{{ledger.title}}</p>
+      <p style="margin-top:40px;text-align:right">审核盖章：{{%seal:owner}}</p>
+    </div>`;
+    await ctx.db.run(
+      `INSERT INTO doc_templates (id, project_id, name, category, biz_type, format, description, html_content, fields_schema_json, seal_slots_json, tags_json, version, is_active, created_by, created_at, updated_at)
+       VALUES (?, ?, '通用工程工作联系单（示例）', '工作联系', 'section', 'html', '教学示例标准 A4 联系单模板，支持盖章工坊与防伪核验', ?, ?, ?, ?, 1, 1, ?, ?, ?)`,
+      [
+        demoTplId,
+        projectId,
+        contactHtml,
+        JSON.stringify([
+          { placeholder: 'project.name', label: '项目名称', sourcePath: 'project.name' },
+          { placeholder: 'section.name', label: '涉及标段', sourcePath: 'section.name' },
+          { placeholder: 'custom.content', label: '联系内容', sourcePath: '', defaultValue: '请按最新审核图纸推进本阶段施工作业并做好隐蔽验收记录。' },
+        ]),
+        JSON.stringify([{ code: 'owner', label: '建设单位用章', widthMm: 40, heightMm: 40 }]),
+        JSON.stringify(['联系单', 'A4', '示例']),
+        userId,
+        now,
+        now,
+      ],
+    );
+    await ctx.db.run(
+      `INSERT INTO doc_templates (id, project_id, name, category, biz_type, format, description, html_content, fields_schema_json, seal_slots_json, tags_json, version, is_active, created_by, created_at, updated_at)
+       VALUES (?, ?, '工程变更审核签认单（示例）', '变更签认', 'ledger', 'html', '用于工程变更审核签认与用章留痕', ?, ?, ?, ?, 1, 1, ?, ?, ?)`,
+      [
+        tpl2Id,
+        projectId,
+        changeHtml,
+        JSON.stringify([
+          { placeholder: 'project.name', label: '项目名称', sourcePath: 'project.name' },
+          { placeholder: 'ledger.title', label: '变更事项', sourcePath: 'ledger.title' },
+          { placeholder: 'ledger.amount', label: '变更金额', sourcePath: 'ledger.amount' },
+        ]),
+        JSON.stringify([{ code: 'owner', label: '审核单位用章', widthMm: 40, heightMm: 40 }]),
+        JSON.stringify(['变更', '签认', '示例']),
+        userId,
+        now,
+        now,
+      ],
+    );
+    filled.push('doc_templates');
+  }
+
+  const sealCnt = await ctx.db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM doc_seals WHERE project_id = ?', [projectId]);
+  if (Number(sealCnt?.cnt || 0) === 0) {
+    demoSealId = crypto.randomUUID();
+    const seal2Id = crypto.randomUUID();
+    const s1Put = await ctx.storage.putObject(projectId, 'doc_seal', `${demoSealId}.png`, DEMO_SEAL_PNG, 'image/png');
+    const s2Put = await ctx.storage.putObject(projectId, 'doc_seal', `${seal2Id}.png`, DEMO_SEAL_PNG, 'image/png');
+    await ctx.db.run(
+      `INSERT INTO doc_seals (id, project_id, name, owner_org, seal_type, storage_driver, storage_key, width_mm, height_mm, allowed_roles_json, require_confirm, is_active, created_by, created_at, updated_at)
+       VALUES (?, ?, '建设单位项目部示例章', '某科技园区建设发展有限公司', '项目章', ?, ?, 40, 40, ?, 1, 1, ?, ?, ?)`,
+      [demoSealId, projectId, s1Put.driver, s1Put.storageKey, JSON.stringify(['owner_admin', 'owner_staff']), userId, now, now],
+    );
+    await ctx.db.run(
+      `INSERT INTO doc_seals (id, project_id, name, owner_org, seal_type, storage_driver, storage_key, width_mm, height_mm, allowed_roles_json, require_confirm, is_active, created_by, created_at, updated_at)
+       VALUES (?, ?, '监理项目部示例章', '某工程咨询监理有限公司', '监理章', ?, ?, 38, 38, ?, 1, 1, ?, ?, ?)`,
+      [seal2Id, projectId, s2Put.driver, s2Put.storageKey, JSON.stringify(['owner_admin', 'supervisor']), userId, now, now],
+    );
+    filled.push('doc_seals');
+  }
+
+  const genCnt = await ctx.db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM doc_generations WHERE project_id = ?', [projectId]);
+  if (Number(genCnt?.cnt || 0) === 0 && demoTplId && demoSealId) {
+    const genId = crypto.randomUUID();
+    const verifyCode = `VER-${today.replace(/-/g, '')}-DEMO01`;
+    const renderedHtml = `<div style="font-family:SimSun,serif;padding:28px;line-height:1.8"><h2 style="text-align:center">工程工作联系单（已签发示例）</h2><p>文号：LXD-2026-001 | 核验码：${verifyCode}</p><p>涉及标段：${s01?.name || '一标段'}</p><p>内容：请按周度滚动计划加快隐蔽工程报验并完善现场影像水印归档。</p></div>`;
+    const htmlBuf = Buffer.from(renderedHtml, 'utf8');
+    const docPut = await ctx.storage.putObject(projectId, 'doc_gen', `${genId}.html`, htmlBuf, 'text/html');
+    const sha256 = crypto.createHash('sha256').update(htmlBuf).digest('hex');
+    await ctx.db.run(
+      `INSERT INTO doc_generations (id, project_id, section_id, template_id, template_name, template_version, format, doc_no, title, biz_type, biz_id, file_name, storage_driver, storage_key, seal_ids_json, verify_code, status, snapshot_json, rendered_html, file_sha256, created_by, created_at)
+       VALUES (?, ?, ?, ?, '通用工程工作联系单（示例）', 1, 'html', 'LXD-2026-001', '关于加快隐蔽报验与资料归档的工作联系单', 'section', ?, 'LXD-2026-001.html', ?, ?, ?, ?, 'issued', '{}', ?, ?, ?, ?)`,
+      [genId, projectId, s01?.id || null, demoTplId, s01?.id || '', docPut.driver, docPut.storageKey, JSON.stringify([demoSealId]), verifyCode, renderedHtml, sha256, userId, now],
+    );
+    filled.push('doc_generations');
+  }
+
+  // 5) 日报速报、单元卡点与内置定时任务示例
+  const drCnt = await ctx.db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM daily_reports WHERE project_id = ?', [projectId]);
+  if (Number(drCnt?.cnt || 0) === 0 && s01) {
+    await ctx.db.run(
+      `INSERT INTO daily_reports (id, project_id, section_id, report_date, progress_summary, next_plan, issue_note, weather_note, metrics_json, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, '一标段今日完成 ZN-B02 区段支护检查与管沟开挖 35m，施工安全受控。', '明日组织检查井垫层浇筑与管材进场报验。', '局部支护临边防护已通知班组立即补齐。', '晴 22~28℃', '{}', ?, ?, ?)`,
+      [crypto.randomUUID(), projectId, s01.id, today, userId, now, now],
+    );
+    filled.push('daily_reports');
+  }
+
+  const issueCnt = await ctx.db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM unit_issues WHERE project_id = ?', [projectId]);
+  if (Number(issueCnt?.cnt || 0) === 0) {
+    const unitRows = await ctx.db.query<{ id: string; code: string; name: string; section_id: string | null }>(
+      'SELECT id, code, name, section_id FROM work_units WHERE project_id = ?',
+      [projectId],
+    );
+    const pick = (code: string) => unitRows.find((u) => u.code === code);
+    const b02 = pick('ZN-B02');
+    const c02 = pick('ZN-C02');
+    const a04 = pick('ZN-A04');
+    const issueSeeds = [
+      { u: b02, sec: s01?.id || null, cat: '管线迁改', sev: '高', title: 'B区主通道地下旧管线交叉待确认改线标高', status: '待处理', party: '设计/权属单位', res: '' },
+      { u: c02, sec: s02?.id || null, cat: '材料到货', sev: '中', title: 'C区能源站配电柜防雨组件复检排队', status: '跟进中', party: '机电供应方', res: '' },
+      { u: a04, sec: s01?.id || null, cat: '现场协调', sev: '低', title: 'A区西侧临时围挡夜间反光条补全', status: '已闭环', party: '一标段项目部', res: '已完成加固并复核拍照归档' },
+    ];
+    for (const is of issueSeeds) {
+      await ctx.db.run(
+        `INSERT INTO unit_issues (id, project_id, section_id, work_unit_id, work_unit_code, work_unit_name, category, severity, title, description, owner_party, status, resolution, reported_by, closed_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '教学示例卡点记录，用于演示就绪度联动与闭环追踪', ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          crypto.randomUUID(),
+          projectId,
+          is.u?.section_id || is.sec,
+          is.u?.id || null,
+          is.u?.code || '',
+          is.u?.name || '',
+          is.cat,
+          is.sev,
+          is.title,
+          is.party,
+          is.status,
+          is.res,
+          userId,
+          is.status === '已闭环' ? now : '',
+          now,
+          now,
+        ],
+      );
+    }
+    filled.push('unit_issues');
+  }
+
+  const stCnt = await ctx.db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM scheduled_tasks WHERE project_id = ?', [projectId]);
+  if (Number(stCnt?.cnt || 0) === 0) {
+    const t1 = crypto.randomUUID();
+    await ctx.db.run(
+      `INSERT INTO scheduled_tasks (id, project_id, name, task_type, schedule_kind, run_time, weekdays_json, day_of_month, run_date, recipient_mode, recipient_roles_json, prompt, enabled, owner_user_id, owner_name, owner_role, owner_scopes_json, last_run_slot, last_run_at, last_status, last_summary, created_at, updated_at)
+       VALUES (?, ?, '工作日日报简讯汇总（示例）', 'daily_brief', 'workdays', '18:00', '[]', 1, '', 'self', '[]', '', 0, ?, '系统管理员', 'owner_admin', '["ALL"]', '', ?, 'ok', '示例试跑完成', ?, ?)`,
+      [t1, projectId, userId, now, now, now],
+    );
+    await ctx.db.run(
+      `INSERT INTO scheduled_tasks (id, project_id, name, task_type, schedule_kind, run_time, weekdays_json, day_of_month, run_date, recipient_mode, recipient_roles_json, prompt, enabled, owner_user_id, owner_name, owner_role, owner_scopes_json, last_run_slot, last_run_at, last_status, last_summary, created_at, updated_at)
+       VALUES (?, ?, '每周一到期提醒巡查（示例）', 'due_reminder', 'weekly', '08:30', '[1]', 1, '', 'self', '[]', '', 0, ?, '系统管理员', 'owner_admin', '["ALL"]', '', '', '', '', ?, ?)`,
+      [crypto.randomUUID(), projectId, userId, now, now],
+    );
+    await ctx.db.run(
+      `INSERT INTO scheduled_task_logs (id, project_id, task_id, task_name, task_type, trigger_source, ok, summary, output_preview, error_msg, duration_ms, created_at)
+       VALUES (?, ?, ?, '工作日日报简讯汇总（示例）', 'daily_brief', 'manual', 1, '教学示例试跑：汇总 1 个已报标段 / 1 个未报标段', '【教学示例】S01 今日已上报速报，S02 尚未提交。', '', 42, ?)`,
+      [crypto.randomUUID(), projectId, t1, now],
+    );
+    filled.push('scheduled_tasks');
+  }
+
+  // 6) 三层权限自定义角色示例、反馈工单与外部同步模板
+  const roleCnt = await ctx.db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM project_custom_roles WHERE project_id = ?', [projectId]);
+  if (Number(roleCnt?.cnt || 0) === 0) {
+    await ctx.db.run(
+      `INSERT INTO project_custom_roles (id, project_id, role_code, role_name, description, created_at)
+       VALUES (?, ?, 'cost_auditor', '造价审核员（示例）', '可查阅清单、台账与月度结算，负责核验造价与变更测算', ?)`,
+      [crypto.randomUUID(), projectId, now],
+    );
+    await ctx.db.run(
+      `INSERT INTO project_role_permissions (id, project_id, role_code, permissions_json, updated_at)
+       VALUES (?, ?, 'cost_auditor', ?, ?)`,
+      [
+        crypto.randomUUID(),
+        projectId,
+        JSON.stringify({
+          dashboard: { read: true, write: false },
+          boq: { read: true, write: false },
+          ledger: { read: true, write: false },
+          milestones: { read: true, write: false },
+          progress: { read: true, write: false },
+          settlement: { read: true, write: true },
+          notice: { read: true, write: false },
+          admin: { read: false, write: false },
+        }),
+        now,
+      ],
+    );
+    filled.push('custom_roles');
+  }
+
+  const fbCnt = await ctx.db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM user_feedback WHERE project_id = ?', [projectId]);
+  if (Number(fbCnt?.cnt || 0) === 0) {
+    await ctx.db.run(
+      `INSERT INTO user_feedback (id, project_id, feedback_no, category, module_name, priority, title, description, page_path, attachment_ids_json, status, reply_text, replied_by, replied_at, created_by, created_by_name, created_at, updated_at)
+       VALUES (?, ?, ?, '功能建议', '施工规划', '中', '希望支持把 AI 规划师草案导出给参建各方评审', '教学示例反馈工单（待受理状态）', '/planning', '[]', '待受理', '', '', '', ?, '系统管理员', ?, ?)`,
+      [crypto.randomUUID(), projectId, `FB-${today.replace(/-/g, '')}-D001`, userId, now, now],
+    );
+    await ctx.db.run(
+      `INSERT INTO user_feedback (id, project_id, feedback_no, category, module_name, priority, title, description, page_path, attachment_ids_json, status, reply_text, replied_by, replied_at, created_by, created_by_name, created_at, updated_at)
+       VALUES (?, ?, ?, '使用疑问', '文档与签章', '低', '如何在多页验收单上加盖骑缝章？', '教学示例反馈工单（已解决状态）', '/docs', '[]', '已解决', '进入可视化盖章工坊后，点击右侧印章并勾选「多页右侧骑缝章」即可自动按页切片导出 PDF。', '系统管理员', ?, ?, '系统管理员', ?, ?)`,
+      [crypto.randomUUID(), projectId, `FB-${today.replace(/-/g, '')}-D002`, now, userId, now, now],
+    );
+    filled.push('user_feedback');
+  }
+
+  const scCnt = await ctx.db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM external_sync_connectors WHERE project_id = ?', [projectId]);
+  if (Number(scCnt?.cnt || 0) === 0 && s01) {
+    await ctx.db.run(
+      `INSERT INTO external_sync_connectors (id, project_id, section_id, name, connector_type, webhook_url, encrypted_token, sheet_name, header_map_json, sync_target, enabled, last_status, last_summary, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, '外部云表格进度同步（示例模板·未启用）', 'wps_airscript', 'https://example.com/webhook/demo-sheet', '', '周度进度填报', ?, 'unit_progress', 0, '', '示例配置模板，填写真实地址与 Token 后启用', ?, ?, ?)`,
+      [
+        crypto.randomUUID(),
+        projectId,
+        s01.id,
+        JSON.stringify({ unitCode: '单元编码', stage: '最新阶段', progressNote: '现场说明' }),
+        userId,
+        now,
+        now,
+      ],
+    );
+    filled.push('external_sync');
+  }
+
+  // 7) 通用施工规划 WBS 基准计划（S01 流水施工法 + S02 关键路径法）
+  const planCnt = await ctx.db.queryOne<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM plan_batches WHERE project_id = ?', [projectId]);
+  if (Number(planCnt?.cnt || 0) === 0) {
+    const skills = await listProjectPlanningSkills(ctx, projectId);
+    const flowSkill = skills.find((s) => s.id === 'skill_flow_municipal') || skills[0];
+    const cpmSkill = skills.find((s) => s.id === 'skill_cpm_mep_smart') || skills[0];
+    const params = ds.settings.planning!.methodParams!;
+
+    if (s01) {
+      const p1 = await buildProjectPlanningProfile(ctx, projectId, ['ALL'], s01.id);
+      const { draft: d1 } = buildLocalSkillDraft(p1, flowSkill, params, { sectionId: s01.id, planLevel: 'phase' });
+      await applyPlanningDraftInternal(ctx, projectId, userId, ['ALL'], { draft: d1, sectionId: s01.id, lockAsBaseline: true, methodParams: params });
+    }
+    if (s02 && s02.id !== s01?.id) {
+      const p2 = await buildProjectPlanningProfile(ctx, projectId, ['ALL'], s02.id);
+      const { draft: d2 } = buildLocalSkillDraft(p2, cpmSkill, params, { sectionId: s02.id, planLevel: 'phase' });
+      await applyPlanningDraftInternal(ctx, projectId, userId, ['ALL'], { draft: d2, sectionId: s02.id, lockAsBaseline: true, methodParams: params });
+    }
+    filled.push('planning_wbs');
+  }
+
+  return filled;
 }

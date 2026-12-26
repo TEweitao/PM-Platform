@@ -15,11 +15,19 @@ import type {
 import { apiRequest } from '../api/client';
 import { useAppStore } from '../stores/app';
 
+const props = defineProps<{ embeddedMode?: 'daily' | 'tasks' }>();
 const route = useRoute();
 const store = useAppStore();
 const projectId = computed(() => String(route.params.projectId));
 
-const activeTab = ref<'brief' | 'reports' | 'issues' | 'tasks'>('brief');
+const activeTab = ref<'brief' | 'reports' | 'issues' | 'tasks'>(props.embeddedMode === 'tasks' ? 'tasks' : 'brief');
+watch(
+  () => props.embeddedMode,
+  (m) => {
+    if (m === 'tasks') activeTab.value = 'tasks';
+    else if (m === 'daily' && activeTab.value === 'tasks') activeTab.value = 'brief';
+  },
+);
 const selectedDate = ref(new Date().toISOString().slice(0, 10));
 
 const sections = ref<Array<{ id: string; code: string; name: string }>>([]);
@@ -180,20 +188,21 @@ async function deleteTask(id: string) {
 </script>
 
 <template>
-  <div class="card" style="display: grid; gap: 14px">
-    <div class="card-header">
-      <div>
-        <h3 class="card-title">📅 项目日报、卡点追踪与定时调度中心</h3>
-        <div style="font-size: 12px; color: var(--muted)">统一管理标段速报、作业单元卡点闭环、五段式简报汇总与周期推送任务</div>
+  <div :class="props.embeddedMode ? '' : 'card'" style="display: grid; gap: 14px">
+    <div v-if="props.embeddedMode !== 'tasks'" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px">
+      <div class="chip-bar" style="margin-bottom: 0">
+        <button class="chip-btn" :class="{ active: activeTab === 'brief' }" @click="activeTab = 'brief'">日报简讯</button>
+        <button class="chip-btn" :class="{ active: activeTab === 'reports' }" @click="activeTab = 'reports'">标段速报 ({{ reports.length }})</button>
+        <button class="chip-btn" :class="{ active: activeTab === 'issues' }" @click="activeTab = 'issues'">卡点追踪 ({{ issues.length }})</button>
+        <button v-if="!props.embeddedMode" class="chip-btn" :class="{ active: activeTab === 'tasks' }" @click="activeTab = 'tasks'">定时巡检 ({{ tasks.length }})</button>
       </div>
-      <input v-model="selectedDate" type="date" class="input" style="max-width: 160px" />
+      <input v-model="selectedDate" type="date" class="input" style="width: 160px" />
     </div>
-
-    <div class="tabs">
-      <button class="tab-btn" :class="{ active: activeTab === 'brief' }" @click="activeTab = 'brief'">1. 项目日报简讯</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'reports' }" @click="activeTab = 'reports'">2. 标段每日速报 ({{ reports.length }})</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'issues' }" @click="activeTab = 'issues'">3. 单元卡点追踪 ({{ issues.length }})</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'tasks' }" @click="activeTab = 'tasks'">4. 定时任务与日志 ({{ tasks.length }})</button>
+    <div v-else class="card-header" style="margin-bottom: 0">
+      <div>
+        <h3 class="card-title">定时巡检与推送任务</h3>
+        <div style="font-size: 12px; color: var(--muted); margin-top: 2px">管理到期提醒、日报简讯、催报及外部同步周期任务与执行日志</div>
+      </div>
     </div>
 
     <!-- Tab 1: 五段式日报简讯 -->

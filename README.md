@@ -2,22 +2,22 @@
 
 > 零外部依赖开箱即用 · 三层精细权限与标段隔离 · 文档签章 2.0 · 通用施工规划 · 10 类正交驾驶舱 · 开放 Agent API · Docker 一键独立部署
 
-[![Version: v0.5.0](https://img.shields.io/badge/Version-v0.5.0-orange.svg)](CHANGELOG.md)
+[![Version: v0.6.0](https://img.shields.io/badge/Version-v0.6.0-orange.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22%20(推荐%2024%2B)-339933.svg)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x%20Monorepo-3178C6.svg)](tsconfig.base.json)
 
 PM-Platform 是一套前后端同源一体、完全解耦的通用型工程项目管理平台。无论是市政、房建、机电、信息化改造还是多标段代建工程，均可在空白状态下直接新建项目并自定义作业单元称呼、属性字段与工程量清单（BOQ）结构，结合可编排驾驶舱与 Agent 辅助能力实现工程全生命周期数字化管控。
 
-## 当前版本说明（v0.5.0）
+## 当前版本说明（v0.6.0）
 
-**v0.5.0** 圆满完成 `v0.2.0`–`v0.5.0` 通用化演进路线图：新增通用施工规划引擎、序时进度警戒线组件、插件化天气适配器、外部云表格/Webhook 同步连接器与外部扩展插槽上下文透传（详见 [版本路线图](wiki/topics/roadmap.md)）：
+**v0.6.0** 重构通用施工规划中心为「可配置 Skill 存档 + 显性方法参数 + 确定性 CPM 引擎 + AI 规划师」体系，完成 **Material Design 3（M3）浅色全局 UI 与信息架构规整**，并补齐教学示例项目全模块演示数据：
 
-| 维度 | v0.5.0 已交付能力 | 说明 |
+| 维度 | v0.6.0 已交付能力 | 说明 |
 |---|---|---|
-| **底座、权限与生态** | SQLite/PG 双驱动 + Docker Compose、三层精细权限、开放 `/api/agent/v1/*` + API Key 监控、**外部云表格/Webhook 同步连接器**、零硬编码门禁 | Token AES-256-GCM 加密 + SSRF 防护 + 标段隔离 |
-| **工程业务与签章** | 动态单元/BOQ、一图一档、台账附件/变更测算、现场照片水印、月结核验、文档签章 2.0、**通用施工规划引擎（滚动/基准/分类看板）** | 支持许可自动解冻与效率反推 |
-| **协同与智能化** | 正交可编排驾驶舱（**10 类组件含序时进度警戒线**）+ PWA、**插件化天气**、定时任务调度、日报与卡点、内置手册与反馈工单、AI 助手、**外链上下文透传** | 默认零外部依赖离线可运行 |
+| **底座、权限与生态** | SQLite/PG 双驱动（**41 张表**）、三层精细权限、开放 `/api/agent/v1/*` + API Key 监控、外部云表格/Webhook 同步、零硬编码门禁 | Token AES-256-GCM 加密 + SSRF 防护 + 标段隔离 |
+| **工程业务与施工规划** | 动态单元/BOQ、一图一档、照片水印、月结核验、文档签章 2.0、**AI 规划师 + WBS 横道图 + 7 套内置 Skill 存档与恢复 + 显性参数配置 + 通用就绪检查** | 支持 CPM 关键路径、流水施工、并行批排、倒排拉动 4 法 |
+| **协同与智能化** | 10 类正交驾驶舱（含序时进度警戒线）+ PWA、天气插件、定时任务调度、日报卡点、内置手册与反馈工单、**AI 助手（12 只读 + 11 草稿）**、**全模块示例一键升级** | 默认零外部依赖离线可运行 |
 
 ---
 
@@ -25,7 +25,7 @@ PM-Platform 是一套前后端同源一体、完全解耦的通用型工程项�
 
 1. **零外部依赖开箱即用**
    - 内置本地账号密码鉴权、本地磁盘持久化存储与首次启动初始化向导（`/setup`）。
-   - 开发与轻量单机场景基于 Node.js 原生 `node:sqlite` 零配置直跑；生产环境通过 Docker Compose + PostgreSQL 16 一键独立部署，内置 **40 张**多项目关系型数据表与双驱动幂等迁移。
+   - 开发与轻量单机场景基于 Node.js 原生 `node:sqlite` 零配置直跑；生产环境通过 Docker Compose + PostgreSQL 16 一键独立部署，内置 **41 张**多项目关系型数据表与双驱动幂等迁移。
 2. **原生多项目与三层精细权限隔离**
    - 全业务表严格按 `project_id` 隔离，支持在空白状态下通过 4 步新建向导创建任意工程项目。
    - 落实「自定义角色 + 模块矩阵 + 单用户 `grant`/`revoke` 特例覆写 + 标段级范围 `section_scopes`」三层权限体系，并强制锁定「非全标段账号禁用 `admin` 后台」安全红线。
@@ -64,7 +64,7 @@ PM-Platform/
 ├── packages/
 │   └── shared/                 # @pmp/shared：共享类型、Zod 看板与工具校验 Schema、结算/完工纯函数
 ├── apps/
-│   ├── server/                 # @pmp/server：Fastify 后端、40 张表双驱动迁移、三层 RBAC、规划/签章/调度/外部同步/开放 API 与 AI 工具
+│   ├── server/                 # @pmp/server：Fastify 后端、41 张表双驱动迁移、三层 RBAC、规划/签章/调度/外部同步/开放 API 与 AI 工具
 │   └── web/                    # @pmp/web：Vue 3 + Vite 前端、10 类看板、签章工坊、施工规划、手册反馈与双层配置中心
 ├── samples/
 │   └── demo-project/           # 通用脱敏教学示例 Excel 样板包（4 份标准 .xlsx + 使用手册）
@@ -164,7 +164,7 @@ npm run typecheck
 # 生产全量构建
 npm run build
 
-# 运行全链路自动化集成测试（28 项核心场景覆盖，含 Test 16 零硬编码与通用性静态扫描门禁）
+# 运行全链路自动化集成测试（32 项核心场景覆盖，含 Test 16 零硬编码与通用性静态扫描门禁）
 npm test
 ```
 
@@ -178,7 +178,8 @@ npm test
 | `v0.2.0` | 文档签章 v1、AI 安全护栏 2.0、现场照片水印、结算逐项核验、变更测算与移动端 PWA |
 | `v0.3.0` | 文档签章 2.0（可视化盖章工坊/骑缝章 PDF/PIN/防伪核验）、统一 5 类提醒、日报卡点与内置定时调度 |
 | `v0.4.0` | 开放 Agent API（`/api/agent/v1/*`）、多租户 API Key 监控、一图一档、三层精细权限与内置手册/反馈闭环 |
-| **`v0.5.0`** | **通用施工规划引擎、第 10 类序时进度警戒线组件、插件化天气、外部云表格/Webhook 同步与外链上下文透传** |
+| `v0.5.0` | 通用施工规划引擎 v1、第 10 类序时进度警戒线组件、插件化天气、外部云表格/Webhook 同步与外链上下文透传 |
+| **`v0.6.0`** | **Agent 驱动通用施工规划中心（7 套内置 Skill 存档与恢复、4 类方法显性参数、确定性 CPM 引擎、通用就绪检查）+ Material Design 3（M3）浅色全局 UI 与信息架构规整 + 教学示例项目全模块补齐与一键升级** |
 
 本项目遵循严格 **SemVer 2.0.0** 与**零硬编码通用性硬约束**（核心源码严禁出现任何特定城市、单位、项目编号或专有行业词，由 `platform.test.ts` Test 16 自动化静态门禁持续验收），详情参见 [CONTRIBUTING.md](CONTRIBUTING.md)、[wiki/topics/roadmap.md](wiki/topics/roadmap.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 

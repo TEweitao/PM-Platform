@@ -1,12 +1,14 @@
 <script setup lang="ts">
 /**
  * @component AppShell
- * @description 平台主导航外壳：星夜墨蓝可折叠侧边栏、顶部项目切换器、通用外部扩展插槽与移动端抽屉。
+ * @description Material Design 3 浅色 Navigation Drawer 主导航外壳：
+ * 精简 3 组 7+1 信息架构、统一线性图标 <MdIcon />、36px 顶栏对齐与外部应用上下文透传。
  */
 import { computed, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAppStore } from '../stores/app';
 import type { ModuleKey } from '@pmp/shared';
+import MdIcon from '../components/MdIcon.vue';
 import AiChatDrawer from '../components/AiChatDrawer.vue';
 import HelpFeedbackModal from '../components/HelpFeedbackModal.vue';
 
@@ -20,35 +22,32 @@ const iframeApp = ref<{ name: string; url: string } | null>(null);
 const aiOpen = ref(false);
 const helpOpen = ref(false);
 const aiPendingDrafts = ref(0);
+const projectId = computed(() => String(route.params.projectId || store.currentProject?.id || ''));
+
 const showAiAssistant = computed(
   () => Boolean(projectId.value) && !route.path.includes('/notice/') && store.currentProject?.settings?.agent?.chatEnabled !== false,
 );
-
-const projectId = computed(() => String(route.params.projectId || store.currentProject?.id || ''));
 
 interface NavItem {
   key: ModuleKey;
   label: string;
   path: string;
-  group: 'core' | 'exec' | 'gov';
+  group: 'overview' | 'exec' | 'gov';
   icon: string;
 }
 
 const navItems = computed<NavItem[]>(() => {
   const pid = projectId.value;
   if (!pid) return [];
-  const unitLabel = store.currentProject?.settings?.unitLabel || '作业单元';
   return [
-    { key: 'dashboard', label: '项目总览', path: `/p/${pid}/dashboard`, group: 'core', icon: '📊' },
-    { key: 'boq', label: `${unitLabel}与清单`, path: `/p/${pid}/boq`, group: 'core', icon: '📋' },
-    { key: 'ledger', label: '登记中心', path: `/p/${pid}/ledger`, group: 'core', icon: '🗂️' },
-    { key: 'milestones', label: '里程碑矩阵', path: `/p/${pid}/milestones`, group: 'exec', icon: '🚩' },
-    { key: 'progress', label: '施工进度', path: `/p/${pid}/progress`, group: 'exec', icon: '🚧' },
-    { key: 'progress', label: '施工规划', path: `/p/${pid}/planning`, group: 'exec', icon: '📐' },
-    { key: 'settlement', label: '月度结算', path: `/p/${pid}/settlement`, group: 'exec', icon: '💰' },
-    { key: 'notice', label: '文档与签章', path: `/p/${pid}/docs`, group: 'exec', icon: '📜' },
-    { key: 'dashboard', label: '日报与调度', path: `/p/${pid}/daily`, group: 'exec', icon: '📅' },
-    { key: 'admin', label: '项目设置与权限', path: `/p/${pid}/admin`, group: 'gov', icon: '⚙️' },
+    { key: 'dashboard', label: '总览驾驶舱', path: `/p/${pid}/dashboard`, group: 'overview', icon: 'dashboard' },
+    { key: 'boq', label: '工程主数据', path: `/p/${pid}/boq`, group: 'overview', icon: 'inventory' },
+    { key: 'progress', label: '计划与排期', path: `/p/${pid}/planning`, group: 'exec', icon: 'schedule' },
+    { key: 'progress', label: '现场执行', path: `/p/${pid}/progress`, group: 'exec', icon: 'construction' },
+    { key: 'ledger', label: '合同与台账', path: `/p/${pid}/ledger`, group: 'exec', icon: 'folder' },
+    { key: 'settlement', label: '造价与结算', path: `/p/${pid}/settlement`, group: 'exec', icon: 'payments' },
+    { key: 'notice', label: '文档与签章', path: `/p/${pid}/docs`, group: 'exec', icon: 'description' },
+    { key: 'admin', label: '项目设置', path: `/p/${pid}/admin`, group: 'gov', icon: 'settings' },
   ];
 });
 
@@ -96,25 +95,25 @@ function resolveExternalUrl(appItem: { url: string; passContext?: boolean }): st
 
       <nav class="sidebar-nav">
         <RouterLink class="nav-item" :class="{ active: route.path === '/projects' }" to="/projects" @click="mobileOpen = false">
-          <span>🏢</span>
+          <MdIcon name="home" :size="18" />
           <span class="nav-label">项目门户</span>
         </RouterLink>
 
         <template v-if="projectId">
-          <div class="nav-group-label">核心业务</div>
+          <div v-if="visibleNav.some((n) => n.group === 'overview')" class="nav-group-label">概览与底座</div>
           <RouterLink
-            v-for="item in visibleNav.filter((n) => n.group === 'core')"
+            v-for="item in visibleNav.filter((n) => n.group === 'overview')"
             :key="item.path"
             class="nav-item"
             :class="{ active: route.path === item.path }"
             :to="item.path"
             @click="mobileOpen = false"
           >
-            <span>{{ item.icon }}</span>
+            <MdIcon :name="item.icon" :size="18" />
             <span class="nav-label">{{ item.label }}</span>
           </RouterLink>
 
-          <div class="nav-group-label">履约执行</div>
+          <div v-if="visibleNav.some((n) => n.group === 'exec')" class="nav-group-label">计划与履约</div>
           <RouterLink
             v-for="item in visibleNav.filter((n) => n.group === 'exec')"
             :key="item.path"
@@ -123,12 +122,12 @@ function resolveExternalUrl(appItem: { url: string; passContext?: boolean }): st
             :to="item.path"
             @click="mobileOpen = false"
           >
-            <span>{{ item.icon }}</span>
+            <MdIcon :name="item.icon" :size="18" />
             <span class="nav-label">{{ item.label }}</span>
           </RouterLink>
 
           <div v-if="visibleNav.some((n) => n.group === 'gov') || store.user?.isSuperAdmin" class="nav-group-label">
-            治理与配置
+            治理与系统
           </div>
           <RouterLink
             v-for="item in visibleNav.filter((n) => n.group === 'gov')"
@@ -138,7 +137,7 @@ function resolveExternalUrl(appItem: { url: string; passContext?: boolean }): st
             :to="item.path"
             @click="mobileOpen = false"
           >
-            <span>{{ item.icon }}</span>
+            <MdIcon :name="item.icon" :size="18" />
             <span class="nav-label">{{ item.label }}</span>
           </RouterLink>
         </template>
@@ -146,28 +145,20 @@ function resolveExternalUrl(appItem: { url: string; passContext?: boolean }): st
         <RouterLink
           v-if="store.user?.isSuperAdmin"
           class="nav-item"
-          :class="{ active: route.path === '/agent-config' }"
-          to="/agent-config"
-          @click="mobileOpen = false"
-        >
-          <span>🤖</span>
-          <span class="nav-label">Agent 配置中心</span>
-        </RouterLink>
-        <RouterLink
-          v-if="store.user?.isSuperAdmin"
-          class="nav-item"
           :class="{ active: route.path === '/system-admin' }"
           to="/system-admin"
           @click="mobileOpen = false"
         >
-          <span>🔌</span>
-          <span class="nav-label">系统配置中心</span>
+          <MdIcon name="admin" :size="18" />
+          <span class="nav-label">系统管理</span>
         </RouterLink>
       </nav>
 
-      <!-- 通用外部扩展应用插槽（仅当管理员配置且启用时出现） -->
+      <!-- 通用外部扩展应用插槽 -->
       <div v-if="store.externalApps.length > 0" class="ext-box">
-        <div class="ext-box-text" style="font-size: 11px; color: #93c5fd; margin-bottom: 4px">外部扩展系统</div>
+        <div class="ext-box-text" style="font-size: 11px; font-weight: 600; color: var(--muted); margin-bottom: 4px">
+          外部扩展应用
+        </div>
         <template v-for="appItem in store.externalApps" :key="appItem.id">
           <a
             v-if="appItem.openMode === 'new_tab'"
@@ -177,7 +168,7 @@ function resolveExternalUrl(appItem: { url: string; passContext?: boolean }): st
             rel="noopener noreferrer"
           >
             <span class="ext-box-text">{{ appItem.name }}</span>
-            <span>↗</span>
+            <MdIcon name="open_in_new" :size="14" />
           </a>
           <a
             v-else
@@ -186,7 +177,7 @@ function resolveExternalUrl(appItem: { url: string; passContext?: boolean }): st
             @click="iframeApp = { name: appItem.name, url: resolveExternalUrl(appItem) }"
           >
             <span class="ext-box-text">{{ appItem.name }}</span>
-            <span>▣</span>
+            <MdIcon name="apps" :size="14" />
           </a>
         </template>
       </div>
@@ -195,27 +186,35 @@ function resolveExternalUrl(appItem: { url: string; passContext?: boolean }): st
     <div class="main-area">
       <header class="topbar">
         <div class="topbar-left">
-          <button class="btn btn-sm mobile-menu-btn" @click="mobileOpen = !mobileOpen">☰</button>
-          <button class="btn btn-sm" title="折叠/展开侧边栏" @click="toggleCollapse">⇄</button>
+          <button class="btn btn-text btn-icon mobile-menu-btn" title="展开导航" @click="mobileOpen = !mobileOpen">
+            <MdIcon name="menu" :size="20" />
+          </button>
+          <button class="btn btn-text btn-icon" title="折叠或展开侧边栏" @click="toggleCollapse">
+            <MdIcon name="sidebar" :size="18" />
+          </button>
           <select
             v-if="store.projects.length > 0"
             class="select"
-            style="width: auto; min-width: 210px"
+            style="width: auto; max-width: 420px; min-width: 220px"
             :value="projectId"
             @change="switchProject"
           >
-            <option value="" disabled>-- 选择当前工程项目 --</option>
+            <option value="" disabled>选择当前工程项目</option>
             <option v-for="p in store.projects" :key="p.id" :value="p.id">[{{ p.code }}] {{ p.name }}</option>
           </select>
         </div>
         <div class="topbar-right">
-          <button v-if="projectId" class="btn btn-sm" @click="helpOpen = true">❓ 手册与反馈</button>
-          <button v-if="showAiAssistant" class="btn btn-sm btn-primary" @click="aiOpen = true">
-            ✨ AI 助手
+          <button v-if="projectId" class="btn btn-text" @click="helpOpen = true">
+            <MdIcon name="help" :size="16" />
+            <span>手册与反馈</span>
+          </button>
+          <button v-if="showAiAssistant" class="btn btn-tonal" @click="aiOpen = true">
+            <MdIcon name="sparkle" :size="16" />
+            <span>AI 助手</span>
             <span v-if="aiPendingDrafts > 0" class="ai-badge">{{ aiPendingDrafts }}</span>
           </button>
-          <span class="tag tag-info">{{ store.user?.displayName }}</span>
-          <button class="btn btn-sm" @click="handleLogout">退出</button>
+          <span class="user-chip">{{ store.user?.displayName }}</span>
+          <button class="btn btn-text" @click="handleLogout">退出</button>
         </div>
       </header>
 
@@ -242,7 +241,8 @@ function resolveExternalUrl(appItem: { url: string; passContext?: boolean }): st
       title="打开工程 AI 助手"
       @click="aiOpen = true"
     >
-      ✨ AI
+      <MdIcon name="sparkle" :size="16" />
+      <span>AI 助手</span>
       <span v-if="aiPendingDrafts > 0" class="ai-badge">{{ aiPendingDrafts }}</span>
     </button>
     <AiChatDrawer

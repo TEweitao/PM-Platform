@@ -1,46 +1,69 @@
 /**
  * @module web/styles/tokens
- * @description 继承并规范化 UI v3.0 设计令牌体系（品牌蓝 + 星夜墨蓝导航 + 语义阶梯 + 圆角阴影）。
+ * @description Material Design 3（M3）企业级克制设计令牌：
+ * 极浅灰画布 + 浅色 Tonal 导航 + 单一 Google Blue 主色 + 低饱和语义色 + 数学级统一控件高度。
  */
 :root {
-  --brand: #165dff;
-  --brand-hover: #4080ff;
-  --brand-active: #0e42d2;
-  --brand-weak: #eef4ff;
-  --brand-weak-2: #f5f8ff;
+  /* M3 主品牌色（Google Blue） */
+  --brand: #0b57d0;
+  --brand-hover: #0842a0;
+  --brand-active: #062e6f;
+  --brand-weak: #d3e3fd;
+  --brand-weak-2: #edf2fa;
 
-  --navy: #0b162c;
-  --navy-2: #112240;
+  /* 浅色 Navigation Drawer */
+  --sidebar-bg: #f0f4f9;
+  --sidebar-hover: rgba(11, 87, 208, 0.06);
+  --sidebar-active-bg: #d3e3fd;
+  --sidebar-active-text: #0b57d0;
 
-  --bg: #f3f6fb;
+  /* 保留旧变量兼容 */
+  --navy: #1f1f1f;
+  --navy-2: #2d2e30;
+
+  /* 中性表面层级 */
+  --bg: #f8f9fa;
   --card: #ffffff;
-  --fill: #f1f4f9;
-  --fill-2: #f8fafc;
+  --fill: #f1f3f4;
+  --fill-2: #f8f9fa;
 
-  --text: #1d2129;
-  --text-2: #4e5969;
-  --muted: #86909c;
+  /* 文本对比层级 */
+  --text: #1f1f1f;
+  --text-2: #444746;
+  --muted: #747775;
 
-  --line: #e5eaf2;
-  --line-2: #d5dce6;
+  /* 边框分割线 */
+  --line: #e0e3e7;
+  --line-2: #c4c7c5;
 
-  --ok: #00b42a;
-  --ok-weak: #e8ffea;
-  --warn: #ff7d00;
-  --warn-weak: #fff7e8;
-  --err: #f53f3f;
-  --err-weak: #ffece8;
-  --info: #165dff;
-  --purple: #722ed1;
-  --purple-weak: #f5e8ff;
+  /* 低饱和语义色（仅用于真实状态、告警与校验） */
+  --ok: #137333;
+  --ok-weak: #e6f4ea;
+  --warn: #b06000;
+  --warn-weak: #fef7e0;
+  --err: #c5221f;
+  --err-weak: #fce8e6;
+  --info: #0b57d0;
+  --purple: #6b21a8;
+  --purple-weak: #f3e8ff;
 
+  /* 圆角规范 */
   --r-xs: 4px;
   --r-sm: 6px;
   --r: 8px;
   --r-md: 12px;
   --r-lg: 16px;
+  --r-pill: 9999px;
 
-  --sh-1: 0 1px 3px rgba(11, 22, 44, 0.06);
-  --sh-2: 0 6px 18px rgba(11, 22, 44, 0.08);
-  --sh-3: 0 16px 40px rgba(11, 22, 44, 0.16);
+  /* 统一尺寸基准（8dp 网格） */
+  --ctrl-h: 36px;
+  --ctrl-h-sm: 30px;
+  --tab-h: 40px;
+  --topbar-h: 56px;
+  --sidebar-w: 244px;
+
+  /* 轻盈 M3 Elevation */
+  --sh-1: 0 1px 2px rgba(60, 64, 67, 0.08);
+  --sh-2: 0 2px 6px rgba(60, 64, 67, 0.12);
+  --sh-3: 0 8px 24px rgba(60, 64, 67, 0.16);
 }

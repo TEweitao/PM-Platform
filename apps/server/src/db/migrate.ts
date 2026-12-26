@@ -635,7 +635,7 @@ const DDL_STATEMENTS = [
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     batch_id TEXT NOT NULL REFERENCES plan_batches(id) ON DELETE CASCADE,
     section_id TEXT NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
-    work_unit_id TEXT NOT NULL REFERENCES work_units(id) ON DELETE CASCADE,
+    work_unit_id TEXT REFERENCES work_units(id) ON DELETE SET NULL,
     work_unit_code TEXT DEFAULT '',
     work_unit_name TEXT DEFAULT '',
     difficulty_score REAL NOT NULL DEFAULT 0,
@@ -688,6 +688,29 @@ const DDL_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_plan_items_proj ON plan_items(project_id, work_unit_id)`,
   `CREATE INDEX IF NOT EXISTS idx_ext_sync_proj ON external_sync_connectors(project_id)`,
   `CREATE INDEX IF NOT EXISTS idx_ext_sync_logs_proj ON external_sync_logs(project_id, created_at)`,
+
+  // 41. 项目级规划方法 Skill 覆盖与自定义 Skill 表（内置 Skill 未覆盖时直接读出厂预设存档）
+  `CREATE TABLE IF NOT EXISTS planning_skills (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    skill_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    method TEXT NOT NULL DEFAULT 'cpm_wbs',
+    engineering_categories_json TEXT NOT NULL DEFAULT '[]',
+    trigger_hint TEXT DEFAULT '',
+    system_prompt TEXT NOT NULL DEFAULT '',
+    default_phases_json TEXT NOT NULL DEFAULT '[]',
+    risk_checklist_json TEXT NOT NULL DEFAULT '[]',
+    default_params_json TEXT NOT NULL DEFAULT '{}',
+    is_builtin INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_by TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(project_id, skill_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_plan_skills_proj ON planning_skills(project_id)`,
 ];
 
 /** 幂等补齐已有数据表新增列（兼容 SQLite 与 PostgreSQL 双驱动） */
@@ -723,4 +746,62 @@ export async function runMigrations(db: DbClient): Promise<void> {
   await ensureColumn(db, 'external_apps', 'pass_context', `INTEGER NOT NULL DEFAULT 0`);
   await ensureColumn(db, 'work_units', 'lng', `REAL`);
   await ensureColumn(db, 'work_units', 'lat', `REAL`);
+
+  // v0.6.0 通用 Agent 施工规划引擎增量列升级
+  await ensureColumn(db, 'plan_batches', 'plan_level', `TEXT NOT NULL DEFAULT 'phase'`);
+  await ensureColumn(db, 'plan_batches', 'method', `TEXT NOT NULL DEFAULT 'cpm_wbs'`);
+  await ensureColumn(db, 'plan_batches', 'skill_id', `TEXT NOT NULL DEFAULT ''`);
+  await ensureColumn(db, 'plan_batches', 'baseline_version', `INTEGER NOT NULL DEFAULT 1`);
+  await ensureColumn(db, 'plan_batches', 'ai_rationale', `TEXT NOT NULL DEFAULT ''`);
+
+  // 兼容存量库：允许 plan_items.work_unit_id 为 NULL（支撑独立 WBS 阶段/里程碑工作包）
+  if (db.dialect === 'sqlite') {
+    const cols = await db.query<{ name: string; notnull: number }>(`PRAGMA table_info(plan_items)`);
+    const wuCol = cols.find((c) => c.name === 'work_unit_id');
+    if (wuCol && Number(wuCol.notnull) === 1) {
+      await db.exec(`ALTER TABLE plan_items RENAME TO _plan_items_old_v05`);
+      await db.exec(`CREATE TABLE plan_items (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        batch_id TEXT NOT NULL REFERENCES plan_batches(id) ON DELETE CASCADE,
+        section_id TEXT NOT NULL REFERENCES sections(id) ON DELETE CASCADE,
+        work_unit_id TEXT REFERENCES work_units(id) ON DELETE SET NULL,
+        work_unit_code TEXT DEFAULT '',
+        work_unit_name TEXT DEFAULT '',
+        difficulty_score REAL NOT NULL DEFAULT 0,
+        difficulty_level TEXT NOT NULL DEFAULT '低',
+        seq_order INTEGER NOT NULL DEFAULT 0,
+        planned_start_date TEXT DEFAULT '',
+        planned_end_date TEXT DEFAULT '',
+        planned_days INTEGER NOT NULL DEFAULT 0,
+        remark TEXT DEFAULT ''
+      )`);
+      await db.exec(`INSERT INTO plan_items (
+        id, project_id, batch_id, section_id, work_unit_id, work_unit_code, work_unit_name,
+        difficulty_score, difficulty_level, seq_order, planned_start_date, planned_end_date, planned_days, remark
+      ) SELECT id, project_id, batch_id, section_id, work_unit_id, work_unit_code, work_unit_name,
+        difficulty_score, difficulty_level, seq_order, planned_start_date, planned_end_date, planned_days, remark
+      FROM _plan_items_old_v05`);
+      await db.exec(`DROP TABLE _plan_items_old_v05`);
+      await db.exec(`CREATE INDEX IF NOT EXISTS idx_plan_items_batch ON plan_items(batch_id, seq_order)`);
+      await db.exec(`CREATE INDEX IF NOT EXISTS idx_plan_items_proj ON plan_items(project_id, work_unit_id)`);
+    }
+  } else {
+    try {
+      await db.exec(`ALTER TABLE plan_items ALTER COLUMN work_unit_id DROP NOT NULL`);
+    } catch {
+      // PG 已为可空时忽略
+    }
+  }
+
+  await ensureColumn(db, 'plan_items', 'task_key', `TEXT NOT NULL DEFAULT ''`);
+  await ensureColumn(db, 'plan_items', 'group_name', `TEXT NOT NULL DEFAULT ''`);
+  await ensureColumn(db, 'plan_items', 'predecessors_json', `TEXT NOT NULL DEFAULT '[]'`);
+  await ensureColumn(db, 'plan_items', 'is_critical', `INTEGER NOT NULL DEFAULT 0`);
+  await ensureColumn(db, 'plan_items', 'total_float_days', `INTEGER NOT NULL DEFAULT 0`);
+  await ensureColumn(db, 'plan_items', 'actual_start_date', `TEXT NOT NULL DEFAULT ''`);
+  await ensureColumn(db, 'plan_items', 'actual_end_date', `TEXT NOT NULL DEFAULT ''`);
+  await ensureColumn(db, 'plan_items', 'actual_pct', `REAL NOT NULL DEFAULT 0`);
+  await ensureColumn(db, 'plan_items', 'readiness_json', `TEXT NOT NULL DEFAULT '{}'`);
+  await ensureColumn(db, 'plan_items', 'assignee', `TEXT NOT NULL DEFAULT ''`);
 }

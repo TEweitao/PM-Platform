@@ -9,6 +9,7 @@ import { useRoute, useRouter } from 'vue-router';
 import type { DashboardLayout, DashboardWidgetConfig, WidgetQueryResult } from '@pmp/shared';
 import { apiRequest } from '../api/client';
 import { useAppStore } from '../stores/app';
+import { clonePlain } from '../utils/clone';
 import DashboardWidgetRenderer, { type DashboardMetricsPayload } from '../components/DashboardWidgetRenderer.vue';
 import WidgetBuilderModal from '../components/WidgetBuilderModal.vue';
 
@@ -72,7 +73,7 @@ async function loadAll() {
     activeViewId.value = views.value[0].id;
   }
   if (activeView.value) {
-    draftLayout.value = structuredClone(activeView.value.layout);
+    draftLayout.value = clonePlain(activeView.value.layout);
     await refreshDynamicQueries(activeView.value.layout.widgets);
   }
 }
@@ -84,7 +85,7 @@ async function switchView(id: string) {
   activeViewId.value = id;
   const v = views.value.find((x) => x.id === id);
   if (v) {
-    draftLayout.value = structuredClone(v.layout);
+    draftLayout.value = clonePlain(v.layout);
     await refreshDynamicQueries(v.layout.widgets);
   }
   editMode.value = false;
@@ -217,10 +218,10 @@ async function runAgentCompose() {
     </div>
 
     <div class="mob-quick-grid mob-only">
-      <button type="button" class="mob-quick-item" @click="router.push(`/p/${projectId}/progress`)"><span>🚧</span><span>施工进度</span></button>
-      <button type="button" class="mob-quick-item" @click="router.push(`/p/${projectId}/ledger`)"><span>🗂️</span><span>登记台账</span></button>
-      <button type="button" class="mob-quick-item" @click="router.push(`/p/${projectId}/boq`)"><span>📋</span><span>单元图纸</span></button>
-      <button type="button" class="mob-quick-item" @click="router.push(`/p/${projectId}/docs`)"><span>📜</span><span>文档签章</span></button>
+      <button type="button" class="mob-quick-item" @click="router.push(`/p/${projectId}/progress`)"><span>现场执行</span></button>
+      <button type="button" class="mob-quick-item" @click="router.push(`/p/${projectId}/ledger`)"><span>合同台账</span></button>
+      <button type="button" class="mob-quick-item" @click="router.push(`/p/${projectId}/boq`)"><span>工程数据</span></button>
+      <button type="button" class="mob-quick-item" @click="router.push(`/p/${projectId}/docs`)"><span>文档签章</span></button>
     </div>
 
     <div
@@ -250,28 +251,30 @@ async function runAgentCompose() {
     </button>
 
     <div class="desktop-reports-wrap" :class="{ 'mob-collapsed': !mobShowCharts }" style="display: grid; gap: 16px">
-    <div class="card" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px">
-      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-        <strong style="font-size: 16px">项目总览</strong>
-        <button
-          v-for="v in views"
-          :key="v.id"
-          class="btn btn-sm"
-          :class="{ 'btn-primary': v.id === activeView?.id }"
-          @click="switchView(v.id)"
-        >
-          {{ v.name }}
-        </button>
+    <div class="page-head">
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+        <h2 class="page-title">总览驾驶舱</h2>
+        <div class="chip-bar" style="margin-bottom: 0">
+          <button
+            v-for="v in views"
+            :key="v.id"
+            class="chip-btn"
+            :class="{ active: v.id === activeView?.id }"
+            @click="switchView(v.id)"
+          >
+            {{ v.name }}
+          </button>
+        </div>
       </div>
 
-      <div v-if="store.canWrite('dashboard')" style="display: flex; gap: 8px; flex-wrap: wrap">
-        <button class="btn btn-sm" @click="pushReminders">🔔 推送提醒</button>
-        <button class="btn btn-sm btn-primary" @click="openCreateWidget">+ 新建看板卡片</button>
-        <button class="btn btn-sm" @click="showAgent = !showAgent">✨ Agent 智能构建</button>
-        <button class="btn btn-sm" @click="editMode = !editMode">{{ editMode ? '退出编辑' : '🛠️ 编辑排布' }}</button>
+      <div v-if="store.canWrite('dashboard')" class="toolbar-row">
+        <button class="btn" @click="pushReminders">推送提醒</button>
+        <button class="btn" @click="showAgent = !showAgent">AI 构建</button>
+        <button class="btn" @click="editMode = !editMode">{{ editMode ? '退出编辑' : '编辑排布' }}</button>
+        <button class="btn btn-primary" @click="openCreateWidget">新建卡片</button>
         <template v-if="editMode">
-          <button class="btn btn-sm btn-primary" @click="saveLayout(false)">保存当前视图</button>
-          <button class="btn btn-sm" @click="saveLayout(true)">另存为新视图</button>
+          <button class="btn btn-tonal" @click="saveLayout(false)">保存视图</button>
+          <button class="btn" @click="saveLayout(true)">另存副本</button>
         </template>
       </div>
     </div>
@@ -280,8 +283,8 @@ async function runAgentCompose() {
     <div v-if="showAgent" class="card" style="background: var(--brand-weak-2); border-color: var(--brand-weak)">
       <div class="card-header">
         <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap">
-          <h4 class="card-title">✨ Agent 智能看板构建助手</h4>
-          <select v-model="agentComposeMode" class="select" style="width: auto; font-size: 12px; padding: 4px 8px">
+          <h4 class="card-title">智能看板构建助手</h4>
+          <select v-model="agentComposeMode" class="select" style="width: auto">
             <option value="add_widget">新建并追加自定义卡片</option>
             <option value="replace_layout">生成并替换整页视图</option>
           </select>

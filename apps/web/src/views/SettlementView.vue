@@ -184,32 +184,32 @@ async function commitSettlement() {
   <div class="card" style="display: grid; gap: 14px">
     <div class="card-header">
       <div>
-        <h3 class="card-title">月度结算中心</h3>
-        <div style="font-size: 12px; color: var(--muted)">
-          当前项目口径：预付款 {{ Math.round(rates.advanceRate * 100) }}% · 进度款 {{ Math.round(rates.progressPayRate * 100) }}% · 预付抵扣 {{ Math.round(rates.deductionRate * 100) }}%
+        <h3 class="card-title">造价与月度结算</h3>
+        <div style="font-size: 12px; color: var(--muted); margin-top: 2px">
+          当前口径：预付款 {{ Math.round(rates.advanceRate * 100) }}% · 进度款 {{ Math.round(rates.progressPayRate * 100) }}% · 预付抵扣 {{ Math.round(rates.deductionRate * 100) }}%
         </div>
       </div>
-      <div style="display: flex; gap: 8px">
-        <button class="btn btn-sm" @click="exportLedgerCsv">⬇ 导出结算台账 CSV</button>
+      <div class="toolbar-row">
+        <button class="btn" @click="exportLedgerCsv">导出台账 CSV</button>
       </div>
     </div>
 
     <!-- 预付款周转卡片 -->
     <div class="grid-12">
-      <div v-for="p in Object.values(prepayMap)" :key="p.sectionId" class="card col-4" style="background: var(--fill-2)">
-        <div style="font-weight: 600">{{ p.sectionCode }} {{ p.sectionName }}</div>
-        <div style="font-size: 12px; color: var(--muted); margin: 4px 0">
-          预付总额 ¥{{ p.total.toLocaleString('zh-CN') }} · 已抵 ¥{{ p.used.toLocaleString('zh-CN') }}
-        </div>
-        <div style="font-size: 15px; font-weight: 700; color: var(--brand)">剩余待抵：¥{{ p.balance.toLocaleString('zh-CN') }}</div>
+      <div v-for="p in Object.values(prepayMap)" :key="p.sectionId" class="col-4 kpi-tile">
+        <div class="kpi-tile-label">{{ p.sectionCode }} {{ p.sectionName }}</div>
+        <div class="kpi-tile-value">¥{{ p.balance.toLocaleString('zh-CN') }}</div>
+        <div class="kpi-tile-sub num">预付 ¥{{ p.total.toLocaleString('zh-CN') }} · 已抵 ¥{{ p.used.toLocaleString('zh-CN') }}</div>
       </div>
     </div>
 
     <div class="tabs">
-      <button class="tab-btn" :class="{ active: activeTab === 'ledger' }" @click="activeTab = 'ledger'">结算台账 ({{ list.length }})</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'estimate' }" @click="activeTab = 'estimate'">待结算产值预估</button>
+      <button class="tab-btn" :class="{ active: activeTab === 'ledger' }" @click="activeTab = 'ledger'">
+        结算台账 <span class="tab-badge">{{ list.length }}</span>
+      </button>
+      <button class="tab-btn" :class="{ active: activeTab === 'estimate' }" @click="activeTab = 'estimate'">待结预估</button>
       <button v-if="store.canWrite('settlement')" class="tab-btn" :class="{ active: activeTab === 'verify' }" @click="activeTab = 'verify'">
-        月结表核验入账
+        核验入账
       </button>
     </div>
 

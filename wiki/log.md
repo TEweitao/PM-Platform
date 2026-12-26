@@ -1,5 +1,13 @@
 # PM-Platform 开发与知识演进日志 (Append-Only)
 
+## [2026-12-24] feat | 发布 v0.6.0（通用 Agent 施工规划引擎、可配置 Skill 存档与示例项目全模块补齐）
+- 共享层新增 `packages/shared/src/planning-skills.ts`（6 大工程大类、4 类规划方法显性参数、7 套不可变内置 Skill 存档与 Zod 草案校验）。
+- 数据库升级至 41 张表（新增 `planning_skills`）并为 `plan_batches`/`plan_items` 增量补齐 WBS、依赖、关键路径与就绪状态列，兼容存量库 `plan_items.work_unit_id` 可空升级。
+- 实现 `planning-engine.ts` 确定性 CPM 引擎、通用开工就绪检查器、AI 规划师与多轮草案微调；打通全局 AI 助手 `query_construction_plan` 与 `construction_plan`。
+- 重构 `PlanningView.vue` 为 AI 规划师 + WBS 横道图双栏工作台；新增 `PlanningConfigPanel.vue` 显性化配置 Skill 存档/恢复、方法参数与就绪检查规则；补齐 `demo.ts` 全模块演示数据与门户「补齐/升级示例数据」入口。
+- 新增 Vitest 测试 29–32（32/32 PASS，含 Test 16 零硬编码门禁 PASS）。
+- 同步完成 **Material Design 3 全局 UI 统一与信息架构规整**（并入 `v0.6.0`）：浅色 Tonal 导航栏、`<MdIcon />` 线性图标库、数学统一 `36px/30px` 控件高度、3 组 7+1 主菜单、设置中心左侧二级分组导航、台账 4 组收口及全业务工作台去噪。
+
 ## [2026-12-23] release | 发布 v0.5.0（通用施工规划引擎、序时进度曲线、天气插件与外部同步收官）
 - 扩展 `@pmp/shared`：新增 `schedule_curve` 第 10 类看板组件、`external_sync` 定时任务类型及施工规划/天气/外部同步共享类型与默认配置。
 - 数据库升级至 40 张表（新增 `plan_batches`、`plan_items`、`external_sync_connectors`、`external_sync_logs`）并增量补齐 `external_apps.pass_context` 与 `work_units.lng/lat`。

@@ -10,6 +10,7 @@ import { computed, reactive, ref } from 'vue';
 import type { DocSealPlacement, DocSealRecord } from '@pmp/shared';
 import { apiRequest, authorizedUrl } from '../api/client';
 import { useAppStore } from '../stores/app';
+import { clonePlain } from '../utils/clone';
 import { exportSealedPdf } from '../utils/pdf-seal-export';
 
 const props = defineProps<{
@@ -29,7 +30,7 @@ const emit = defineEmits<{
 
 const store = useAppStore();
 const placements = ref<DocSealPlacement[]>(
-  props.initialPlacements?.length ? structuredClone(props.initialPlacements) : [],
+  props.initialPlacements?.length ? clonePlain(props.initialPlacements) : [],
 );
 const activePlacementId = ref('');
 const activePage = ref(0);

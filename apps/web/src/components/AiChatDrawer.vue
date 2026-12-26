@@ -18,6 +18,7 @@ import type {
 } from '@pmp/shared';
 import { apiRequest, apiUpload } from '../api/client';
 import { useAppStore } from '../stores/app';
+import { clonePlain } from '../utils/clone';
 import { renderMarkdown } from '../utils/markdown';
 
 const props = defineProps<{
@@ -172,7 +173,7 @@ function startNewSession() {
 
 function switchSession(s: AiSessionRecord) {
   activeSessionId.value = s.id;
-  messages.value = structuredClone(s.messages);
+  messages.value = clonePlain(s.messages);
   // 保留当前未提交本地草稿，不误删
   const existingIds = new Set(drafts.value.map((d) => d.draftId));
   for (const d of s.drafts || []) {
@@ -669,6 +670,17 @@ function removeDraft(draftId: string) {
               </div>
               <div class="col-5"><label class="field-label">标题</label><input v-model="(d.data as any).title" class="input" :disabled="d.status === 'committed'" /></div>
               <div class="col-12"><label class="field-label">描述</label><textarea v-model="(d.data as any).description" class="textarea" rows="2" :disabled="d.status === 'committed'" /></div>
+            </div>
+          </template>
+
+          <!-- 3.95) 施工规划草案卡片 -->
+          <template v-else-if="d.kind === 'construction_plan'">
+            <div style="font-size: 13px; background: var(--fill-2); padding: 10px; border-radius: 6px; display: grid; gap: 4px">
+              <div><strong>规划方案：</strong>{{ (d.data as any).preview?.skillName || '通用规划 Skill' }}（{{ (d.data as any).preview?.method }}）</div>
+              <div><strong>规模区间：</strong>{{ (d.data as any).preview?.taskCount }} 项任务（关键路径 {{ (d.data as any).preview?.criticalCount }} 项） · {{ (d.data as any).preview?.startDate }} ~ {{ (d.data as any).preview?.endDate }}</div>
+              <label style="font-size: 12px; margin-top: 4px">
+                <input v-model="(d.data as any).lockAsBaseline" type="checkbox" :disabled="d.status === 'committed'" /> 落库时同步锁定为基准基线并驱动序时曲线
+              </label>
             </div>
           </template>
 

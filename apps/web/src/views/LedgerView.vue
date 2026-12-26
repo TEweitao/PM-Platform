@@ -9,16 +9,11 @@ import type { ChangeAssessResult } from '@pmp/shared';
 import { apiRequest, apiUpload, authorizedUrl } from '../api/client';
 import { useAppStore } from '../stores/app';
 
-const LEDGER_TYPES = [
-  { key: 'contracts', label: '合同登记' },
-  { key: 'changes', label: '工程变更' },
-  { key: 'wage_accounts', label: '工资账户' },
-  { key: 'bonds', label: '履约保函' },
-  { key: 'permits', label: '许可证' },
-  { key: 'meetings', label: '会议纪要' },
-  { key: 'actions', label: '决议待办' },
-  { key: 'supervision', label: '监理记录' },
-  { key: 'settlement_docs', label: '结算资料' },
+const LEDGER_GROUPS = [
+  { key: 'commercial', label: '合约商务', types: [{ key: 'contracts', label: '合同登记' }, { key: 'settlement_docs', label: '结算资料' }] },
+  { key: 'compliance', label: '许可与保函', types: [{ key: 'bonds', label: '履约保函' }, { key: 'permits', label: '许可证' }, { key: 'wage_accounts', label: '工资账户' }] },
+  { key: 'change', label: '变更与待办', types: [{ key: 'changes', label: '工程变更' }, { key: 'actions', label: '决议待办' }] },
+  { key: 'oversight', label: '监理与会议', types: [{ key: 'supervision', label: '监理记录' }, { key: 'meetings', label: '会议纪要' }] },
 ] as const;
 
 const route = useRoute();
@@ -26,7 +21,17 @@ const router = useRouter();
 const store = useAppStore();
 const projectId = computed(() => String(route.params.projectId));
 
+const activeGroup = ref<string>('commercial');
 const activeType = ref<string>('contracts');
+const activeGroupTypes = computed(() => LEDGER_GROUPS.find((g) => g.key === activeGroup.value)?.types || LEDGER_GROUPS[0].types);
+
+function switchGroup(groupKey: string) {
+  activeGroup.value = groupKey;
+  const g = LEDGER_GROUPS.find((x) => x.key === groupKey);
+  if (g && g.types.length > 0 && !g.types.some((t) => t.key === activeType.value)) {
+    activeType.value = g.types[0].key;
+  }
+}
 const keyword = ref('');
 const records = ref<Array<Record<string, unknown>>>([]);
 const sections = ref<Array<{ id: string; code: string; name: string }>>([]);
@@ -270,21 +275,37 @@ function openDocCenter(id: string) {
 </script>
 
 <template>
-  <div style="display: grid; gap: 16px">
-    <div class="card">
-      <div class="card-header">
-        <h3 class="card-title">业务登记中心</h3>
-        <div style="display: flex; gap: 8px">
-          <input v-model="keyword" class="input" style="max-width: 220px" placeholder="搜索标题/编号..." @keyup.enter="loadData" />
-          <button v-if="store.canWrite('ledger')" class="btn btn-primary btn-sm" @click="openCreate">+ 新增登记</button>
-        </div>
+  <div class="page-wrap">
+    <div class="page-head">
+      <div>
+        <h2 class="page-title">合同与台账</h2>
+        <div class="page-sub">按业务域集中归档合同、保函、许可、工程变更、监理通知及会议决议</div>
       </div>
+      <div class="toolbar-row">
+        <input v-model="keyword" class="input" style="width: 240px" placeholder="搜索标题或编号" @keyup.enter="loadData" />
+        <button class="btn" @click="loadData">查询</button>
+        <button v-if="store.canWrite('ledger')" class="btn btn-primary" @click="openCreate">新增登记</button>
+      </div>
+    </div>
 
+    <div class="card">
       <div class="tabs">
         <button
-          v-for="t in LEDGER_TYPES"
-          :key="t.key"
+          v-for="g in LEDGER_GROUPS"
+          :key="g.key"
           class="tab-btn"
+          :class="{ active: activeGroup === g.key }"
+          @click="switchGroup(g.key)"
+        >
+          {{ g.label }}
+        </button>
+      </div>
+
+      <div class="chip-bar">
+        <button
+          v-for="t in activeGroupTypes"
+          :key="t.key"
+          class="chip-btn"
           :class="{ active: activeType === t.key }"
           @click="activeType = t.key"
         >

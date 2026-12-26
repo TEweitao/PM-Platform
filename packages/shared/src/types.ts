@@ -419,7 +419,8 @@ export type AgentReadToolKey =
   | 'query_daily_brief'
   | 'query_scheduled_tasks'
   | 'search_user_manual'
-  | 'query_user_feedback';
+  | 'query_user_feedback'
+  | 'query_construction_plan';
 
 /** 可起草登记类型标识 */
 export type AiDraftKind =
@@ -432,7 +433,8 @@ export type AiDraftKind =
   | 'daily_report'
   | 'unit_issue'
   | 'scheduled_task'
-  | 'user_feedback';
+  | 'user_feedback'
+  | 'construction_plan';
 
 /** 场景覆盖模型配置（多模态识图 / 看板编排） */
 export interface AiScenarioModelOverride {
@@ -473,6 +475,10 @@ export interface ProjectAgentConfig {
   dashboardAgentEnabled: boolean;
   /** 是否允许在会话中上传图片/PDF 识别填单 */
   attachmentRecognitionEnabled: boolean;
+  /** 是否启用施工规划 AI 规划师（默认开启） */
+  planningAgentEnabled?: boolean;
+  /** 施工规划专属补充提示词 */
+  planningPromptHint?: string;
   /** 本项目开放的只读查数 Tool 列表 */
   readTools: AgentReadToolKey[];
   /** 本项目开放的两段式草稿登记类型 */
@@ -960,8 +966,110 @@ export interface PlanProcessConfig {
   startDate: string;
 }
 
-/** 项目级施工规划配置 */
+/** 通用施工规划核心方法 */
+export type PlanningMethod = 'cpm_wbs' | 'flow_section' | 'parallel_batch' | 'milestone_pull';
+
+/** 6 大通用工程大类 */
+export type EngineeringCategory =
+  | 'building'
+  | 'municipal_linear'
+  | 'mep_smart'
+  | 'renovation'
+  | 'distributed_sites'
+  | 'general';
+
+/** 三级通用计划级别 */
+export type PlanLevel = 'master' | 'phase' | 'rolling';
+
+/** 计划任务前置依赖 */
+export interface PlanPredecessor {
+  key: string;
+  type: 'FS' | 'SS';
+  lagDays: number;
+}
+
+/** 4 类规划方法的显性化可调参数配置 */
+export interface PlanningMethodParams {
+  cpm_wbs: {
+    workingDaysPerWeek: number;
+    defaultBufferDays: number;
+    criticalFloatThresholdDays: number;
+    autoCascadeOnEdit: boolean;
+    defaultDependencyType: 'FS' | 'SS';
+  };
+  flow_section: {
+    flowStepDays: number;
+    overlapRatio: number;
+    parallelCrews: number;
+    sectionOrder: 'code' | 'priority' | 'amount';
+  };
+  parallel_batch: {
+    crewCount: number;
+    avgDaysPerUnit: number;
+    efficiencyFactor: number;
+    weatherDelayEnabled: boolean;
+  };
+  milestone_pull: {
+    targetEndDate: string;
+    reserveBufferDays: number;
+    maxCompressionPct: number;
+    warnGapDays: number;
+  };
+}
+
+/** 通用开工就绪检查规则（显性化配置，替代硬编码许可冻结） */
+export interface ReadinessRuleConfig {
+  checkPermits: boolean;
+  permitSeverity: 'block' | 'warn';
+  checkDrawings: boolean;
+  drawingSeverity: 'block' | 'warn';
+  checkCriticalIssues: boolean;
+  issueSeverity: 'block' | 'warn';
+  customChecks: Array<{ key: string; label: string; required: boolean }>;
+}
+
+/** 单个任务/单元的开工就绪检查结果 */
+export interface TaskReadinessResult {
+  status: 'ready' | 'warn' | 'blocked';
+  missingItems: string[];
+  checks: Array<{ key: string; label: string; passed: boolean; severity: 'block' | 'warn' }>;
+}
+
+/** 规划 Skill 的默认阶段模板项 */
+export interface PlanningSkillPhase {
+  key: string;
+  name: string;
+  weightPct: number;
+  depType: 'FS' | 'SS';
+  lagDays: number;
+  note: string;
+}
+
+/** 规划方法 Skill 定义（内置存档 + 项目自定义覆盖） */
+export interface PlanningSkillDef {
+  id: string;
+  name: string;
+  description: string;
+  method: PlanningMethod;
+  engineeringCategories: EngineeringCategory[];
+  triggerHint: string;
+  systemPrompt: string;
+  defaultPhases: PlanningSkillPhase[];
+  riskChecklist: string[];
+  defaultParams: Partial<PlanningMethodParams>;
+  isBuiltin: boolean;
+  /** 若为内置 Skill 且被项目覆盖修改，前端展示「已自定义 · 可恢复预设」 */
+  isCustomized?: boolean;
+  enabled: boolean;
+}
+
+/** 项目级施工规划配置（显性化全部方法参数、就绪检查与优先级权重） */
 export interface ProjectPlanningConfig {
+  engineeringCategory?: EngineeringCategory;
+  defaultMethod?: PlanningMethod;
+  defaultSkillId?: string;
+  methodParams?: PlanningMethodParams;
+  readinessRules?: ReadinessRuleConfig;
   difficultyFactors: DifficultyFactorDef[];
   defaultProcess: PlanProcessConfig;
 }
@@ -977,7 +1085,7 @@ export interface WeatherPluginConfig {
   forecastDays: number;
 }
 
-/** 施工规划批次记录（rolling 滚动计划 / baseline 基准计划） */
+/** 施工规划批次记录（rolling 滚动计划 / baseline 基准计划，支持三级 WBS 与基线版本） */
 export interface PlanBatchRecord {
   id: string;
   projectId: string;
@@ -986,6 +1094,11 @@ export interface PlanBatchRecord {
   sectionName?: string;
   name: string;
   planType: 'rolling' | 'baseline';
+  planLevel?: PlanLevel;
+  method?: PlanningMethod;
+  skillId?: string;
+  baselineVersion?: number;
+  aiRationale?: string;
   status: 'active' | 'archived';
   params: Record<string, unknown>;
   unitCount: number;
@@ -996,7 +1109,7 @@ export interface PlanBatchRecord {
   updatedAt: string;
 }
 
-/** 施工规划批次明细记录 */
+/** 施工规划批次明细记录（支持 WBS 分组、依赖关系、CPM 关键路径与就绪状态） */
 export interface PlanItemRecord {
   id: string;
   projectId: string;
@@ -1005,6 +1118,17 @@ export interface PlanItemRecord {
   workUnitId: string;
   workUnitCode: string;
   workUnitName: string;
+  taskKey?: string;
+  groupName?: string;
+  predecessors?: PlanPredecessor[];
+  isCritical?: boolean;
+  totalFloatDays?: number;
+  actualStartDate?: string;
+  actualEndDate?: string;
+  actualPct?: number;
+  varianceDays?: number;
+  readiness?: TaskReadinessResult;
+  assignee?: string;
   difficultyScore: number;
   difficultyLevel: '高' | '中' | '低';
   seqOrder: number;

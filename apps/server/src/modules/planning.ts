@@ -11,20 +11,38 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import {
+  BUILTIN_PLANNING_SKILLS,
+  PlanningDraftSchema,
   createDefaultPlanningConfig,
+  getBuiltinSkillPreset,
   isUnitCompleted,
   round2,
   toSafeNumber,
   type DifficultyFactorDef,
   type PlanBatchRecord,
   type PlanItemRecord,
+  type PlanLevel,
+  type PlanPredecessor,
+  type PlanningDraftSpec,
+  type PlanningMethod,
+  type PlanningMethodParams,
   type ProjectSettings,
   type ScheduleCurvePayload,
   type ScheduleCurvePoint,
+  type TaskReadinessResult,
 } from '@pmp/shared';
 import { nowTimestamp } from '../db/client.js';
 import { requireProjectModule, writeAuditLog, type AppContext } from '../core/context.js';
+import { inspectPromptSecurity } from '../core/ai-guard.js';
 import { fetchProjectWeatherForecast } from './weather.js';
+import {
+  buildLocalSkillDraft,
+  buildProjectPlanningProfile,
+  computeCpmSchedule,
+  evaluateProjectReadiness,
+  listProjectPlanningSkills,
+  resolveMethodParams,
+} from './planning-engine.js';
 
 function safeJson<T>(raw: unknown, fallback: T): T {
   try {
@@ -146,6 +164,11 @@ function rowToBatch(r: Record<string, unknown>): PlanBatchRecord {
     sectionName: r.section_name ? String(r.section_name) : undefined,
     name: String(r.name || ''),
     planType: r.plan_type === 'baseline' ? 'baseline' : 'rolling',
+    planLevel: (r.plan_level as PlanLevel) || 'phase',
+    method: (r.method as PlanningMethod) || 'cpm_wbs',
+    skillId: String(r.skill_id || ''),
+    baselineVersion: Number(r.baseline_version || 1),
+    aiRationale: String(r.ai_rationale || ''),
     status: r.status === 'archived' ? 'archived' : 'active',
     params: safeJson<Record<string, unknown>>(r.params_json, {}),
     unitCount: Number(r.unit_count || 0),
@@ -159,21 +182,209 @@ function rowToBatch(r: Record<string, unknown>): PlanBatchRecord {
 
 function rowToItem(r: Record<string, unknown>): PlanItemRecord {
   const lvl = String(r.difficulty_level || '低');
+  const today = new Date().toISOString().slice(0, 10);
+  const pEnd = String(r.planned_end_date || '');
+  const aPct = toSafeNumber(r.actual_pct);
+  const varianceDays = pEnd && aPct < 100 && today > pEnd ? diffDays(pEnd, today) : 0;
   return {
     id: String(r.id),
     projectId: String(r.project_id),
     batchId: String(r.batch_id),
     sectionId: String(r.section_id),
-    workUnitId: String(r.work_unit_id),
+    workUnitId: r.work_unit_id ? String(r.work_unit_id) : '',
     workUnitCode: String(r.work_unit_code || ''),
     workUnitName: String(r.work_unit_name || ''),
+    taskKey: String(r.task_key || ''),
+    groupName: String(r.group_name || '通用分部'),
+    predecessors: safeJson<PlanPredecessor[]>(r.predecessors_json, []),
+    isCritical: Number(r.is_critical || 0) === 1,
+    totalFloatDays: Number(r.total_float_days || 0),
+    actualStartDate: String(r.actual_start_date || ''),
+    actualEndDate: String(r.actual_end_date || ''),
+    actualPct: aPct,
+    varianceDays,
+    readiness: safeJson<TaskReadinessResult | undefined>(r.readiness_json, undefined),
+    assignee: String(r.assignee || ''),
     difficultyScore: toSafeNumber(r.difficulty_score),
     difficultyLevel: lvl === '高' || lvl === '中' ? lvl : '低',
     seqOrder: Number(r.seq_order || 0),
     plannedStartDate: String(r.planned_start_date || ''),
-    plannedEndDate: String(r.planned_end_date || ''),
+    plannedEndDate: pEnd,
     plannedDays: Number(r.planned_days || 0),
     remark: String(r.remark || ''),
+  };
+}
+
+/**
+ * 确定性落库一份结构化规划草案（供 planning 路由、AI 助手 commit 与 demo 初始化共用）
+ */
+export async function applyPlanningDraftInternal(
+  ctx: AppContext,
+  projectId: string,
+  userId: string,
+  sectionScopes: string[],
+  input: {
+    draft: PlanningDraftSpec;
+    sectionId?: string;
+    lockAsBaseline?: boolean;
+    methodParams?: Partial<PlanningMethodParams>;
+  },
+): Promise<{
+  batchId: string;
+  name: string;
+  planType: 'rolling' | 'baseline';
+  baselineVersion: number;
+  startDate: string;
+  endDate: string;
+  taskCount: number;
+  criticalCount: number;
+  gapDays: number;
+}> {
+  const proj = await ctx.db.queryOne<{ settings_json: string }>('SELECT settings_json FROM projects WHERE id = ?', [projectId]);
+  const settings = safeJson<ProjectSettings>(proj?.settings_json, {} as ProjectSettings);
+  const completedStages = settings.stageConfig?.completedStages || ['已完工', '已验收', '已竣工', '已结算'];
+  const params = resolveMethodParams(settings, input.methodParams);
+
+  let targetSecId = String(input.sectionId || input.draft.sectionId || '').trim();
+  if (!targetSecId) {
+    const secs = await ctx.db.query<{ id: string }>('SELECT id FROM sections WHERE project_id = ? ORDER BY code ASC', [projectId]);
+    const allowed = secs.find((s) => sectionScopes.includes('ALL') || sectionScopes.includes(s.id));
+    if (!allowed) throw new Error('400:请先创建或指定授权标段');
+    targetSecId = allowed.id;
+  }
+  if (!sectionScopes.includes('ALL') && !sectionScopes.includes(targetSecId)) {
+    throw new Error('403:无权写入非授权标段的施工规划');
+  }
+
+  const cpm = computeCpmSchedule(input.draft.tasks, input.draft.startDate, {
+    criticalFloatThresholdDays: params.cpm_wbs.criticalFloatThresholdDays,
+    targetEndDate: input.draft.method === 'milestone_pull'
+      ? (params.milestone_pull.targetEndDate || input.draft.targetEndDate)
+      : undefined,
+    reserveBufferDays: params.milestone_pull.reserveBufferDays,
+  });
+
+  const readinessReport = await evaluateProjectReadiness(ctx, projectId, sectionScopes, settings, targetSecId);
+  const readinessByCode = new Map(readinessReport.units.map((u) => [u.workUnitCode, u.readiness]));
+
+  const secUnits = await ctx.db.query<{ id: string; code: string; name: string; current_stage: string }>(
+    'SELECT id, code, name, current_stage FROM work_units WHERE project_id = ?',
+    [projectId],
+  );
+  const unitByCode = new Map(secUnits.map((u) => [u.code, u]));
+
+  const planType: 'rolling' | 'baseline' = input.lockAsBaseline || input.draft.planLevel !== 'rolling' ? 'baseline' : 'rolling';
+  const verRow = await ctx.db.queryOne<{ max_ver: number }>(
+    'SELECT COALESCE(MAX(baseline_version), 0) AS max_ver FROM plan_batches WHERE project_id = ? AND section_id = ? AND plan_type = ?',
+    [projectId, targetSecId, planType],
+  );
+  const baselineVersion = Number(verRow?.max_ver || 0) + 1;
+  const batchId = crypto.randomUUID();
+  const now = nowTimestamp();
+
+  await ctx.db.transaction(async (tx) => {
+    await tx.run(
+      `UPDATE plan_batches SET status = 'archived', updated_at = ?
+       WHERE project_id = ? AND section_id = ? AND plan_type = ? AND status = 'active'`,
+      [now, projectId, targetSecId, planType],
+    );
+    await tx.run(
+      `INSERT INTO plan_batches (
+        id, project_id, section_id, name, plan_type, plan_level, method, skill_id, baseline_version, ai_rationale,
+        status, params_json, unit_count, start_date, end_date, created_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        batchId,
+        projectId,
+        targetSecId,
+        input.draft.name,
+        planType,
+        input.draft.planLevel,
+        input.draft.method,
+        input.draft.skillId,
+        baselineVersion,
+        input.draft.rationale || '',
+        JSON.stringify({ methodParams: params, risks: input.draft.risks || [], gapDays: cpm.gapDays, warnings: cpm.warnings }),
+        cpm.tasks.length,
+        cpm.startDate,
+        cpm.endDate,
+        userId,
+        now,
+        now,
+      ],
+    );
+
+    for (let i = 0; i < cpm.tasks.length; i += 1) {
+      const t = cpm.tasks[i];
+      const u = t.workUnitCode ? unitByCode.get(t.workUnitCode) : undefined;
+      const done = u ? isUnitCompleted(u.current_stage, completedStages) : false;
+      const actualPct = u ? (done ? 100 : u.current_stage === '未开工' ? 0 : 45) : 0;
+      const score = t.difficultyScore ?? 50;
+      const level: '高' | '中' | '低' = score >= 70 ? '高' : score >= 40 ? '中' : '低';
+      const rd = u ? readinessByCode.get(u.code) : { status: 'ready', missingItems: [], checks: [] };
+
+      await tx.run(
+        `INSERT INTO plan_items (
+          id, project_id, batch_id, section_id, work_unit_id, work_unit_code, work_unit_name,
+          task_key, group_name, predecessors_json, is_critical, total_float_days,
+          actual_start_date, actual_end_date, actual_pct, readiness_json, assignee,
+          difficulty_score, difficulty_level, seq_order, planned_start_date, planned_end_date, planned_days, remark
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          crypto.randomUUID(),
+          projectId,
+          batchId,
+          targetSecId,
+          u ? u.id : null,
+          u ? u.code : t.taskKey,
+          t.name,
+          t.taskKey,
+          t.groupName,
+          JSON.stringify(t.predecessors),
+          t.isCritical ? 1 : 0,
+          t.totalFloatDays,
+          actualPct,
+          JSON.stringify(rd || { status: 'ready', missingItems: [], checks: [] }),
+          t.assignee || '',
+          score,
+          level,
+          i + 1,
+          t.plannedStartDate,
+          t.plannedEndDate,
+          t.durationDays,
+          t.remark || '',
+        ],
+      );
+
+      if (planType === 'baseline' && u) {
+        await tx.run(
+          'UPDATE work_units SET planned_start_date = ?, planned_end_date = ?, updated_at = ? WHERE id = ? AND project_id = ?',
+          [t.plannedStartDate, t.plannedEndDate, now, u.id, projectId],
+        );
+      }
+    }
+  });
+
+  await writeAuditLog(ctx.db, {
+    projectId,
+    userId,
+    action: 'PLAN_APPLY_DRAFT',
+    resourceType: 'plan_batch',
+    resourceId: batchId,
+    summary: `应用施工规划「${input.draft.name}」V${baselineVersion}（${cpm.tasks.length} 项任务，关键路径 ${cpm.criticalCount} 项）`,
+    payload: { method: input.draft.method, skillId: input.draft.skillId, planType, gapDays: cpm.gapDays },
+  });
+
+  return {
+    batchId,
+    name: input.draft.name,
+    planType,
+    baselineVersion,
+    startDate: cpm.startDate,
+    endDate: cpm.endDate,
+    taskCount: cpm.tasks.length,
+    criticalCount: cpm.criticalCount,
+    gapDays: cpm.gapDays,
   };
 }
 
@@ -723,6 +934,7 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
           [batchId],
         );
         for (const it of items) {
+          if (!it.work_unit_id) continue;
           await tx.run(
             'UPDATE work_units SET planned_start_date = ?, planned_end_date = ?, updated_at = ? WHERE id = ? AND project_id = ?',
             [it.planned_start_date, it.planned_end_date, now, it.work_unit_id, projectId],
@@ -899,5 +1111,429 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
     }
     const data = await computeScheduleCurve(ctx, projectId, auth.access.sectionScopes, q.sectionId);
     return { ok: true, data };
+  });
+
+  /* ==================== v0.6.0：项目画像、可配置 Skill 存档、就绪检查与 AI 规划师 ==================== */
+
+  /** 获取当前项目完整画像与自动推荐的工程大类/Skill */
+  app.get('/api/v1/projects/:projectId/planning/profile', async (req, reply) => {
+    const { projectId } = req.params as { projectId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'progress', 'read');
+    if (!auth) return;
+    const q = req.query as { sectionId?: string };
+    if (q.sectionId && !ctx.rbac.isSectionAllowed(auth.access, q.sectionId)) {
+      return reply.code(403).send({ ok: false, code: 'SECTION_FORBIDDEN', msg: '无权访问该标段' });
+    }
+    const data = await buildProjectPlanningProfile(ctx, projectId, auth.access.sectionScopes, q.sectionId);
+    return { ok: true, data };
+  });
+
+  /** 列出合并后的规划 Skill（出厂存档 + 项目定制覆盖 + 自定义新增） */
+  app.get('/api/v1/projects/:projectId/planning/skills', async (req, reply) => {
+    const { projectId } = req.params as { projectId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'progress', 'read');
+    if (!auth) return;
+    const skills = await listProjectPlanningSkills(ctx, projectId);
+    return { ok: true, data: skills };
+  });
+
+  /** 保存/覆盖内置 Skill 或新增自定义规划 Skill */
+  app.post('/api/v1/projects/:projectId/planning/skills', async (req, reply) => {
+    const { projectId } = req.params as { projectId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'progress', 'write');
+    if (!auth) return;
+
+    const b = (req.body || {}) as Record<string, unknown>;
+    const rawId = String(b.id || b.skillId || '').trim() || `custom_${Date.now().toString(36)}`;
+    const name = String(b.name || '').trim();
+    const systemPrompt = String(b.systemPrompt || '').trim();
+    const method = String(b.method || 'cpm_wbs');
+    if (!name) return reply.code(400).send({ ok: false, code: 'VALIDATION', msg: 'Skill 名称不能为空' });
+    if (!['cpm_wbs', 'flow_section', 'parallel_batch', 'milestone_pull'].includes(method)) {
+      return reply.code(400).send({ ok: false, code: 'VALIDATION', msg: '无效的规划方法类型' });
+    }
+    const isBuiltin = BUILTIN_PLANNING_SKILLS.some((s) => s.id === rawId);
+    const now = nowTimestamp();
+    await ctx.db.run(
+      `INSERT INTO planning_skills (
+        id, project_id, skill_id, name, description, method, engineering_categories_json,
+        trigger_hint, system_prompt, default_phases_json, risk_checklist_json, default_params_json,
+        is_builtin, enabled, updated_by, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(project_id, skill_id) DO UPDATE SET
+        name = excluded.name,
+        description = excluded.description,
+        method = excluded.method,
+        engineering_categories_json = excluded.engineering_categories_json,
+        trigger_hint = excluded.trigger_hint,
+        system_prompt = excluded.system_prompt,
+        default_phases_json = excluded.default_phases_json,
+        risk_checklist_json = excluded.risk_checklist_json,
+        default_params_json = excluded.default_params_json,
+        enabled = excluded.enabled,
+        updated_by = excluded.updated_by,
+        updated_at = excluded.updated_at`,
+      [
+        crypto.randomUUID(),
+        projectId,
+        rawId,
+        name,
+        String(b.description || ''),
+        method,
+        JSON.stringify(Array.isArray(b.engineeringCategories) ? b.engineeringCategories : ['general']),
+        String(b.triggerHint || ''),
+        systemPrompt,
+        JSON.stringify(Array.isArray(b.defaultPhases) ? b.defaultPhases : []),
+        JSON.stringify(Array.isArray(b.riskChecklist) ? b.riskChecklist : []),
+        JSON.stringify(b.defaultParams && typeof b.defaultParams === 'object' ? b.defaultParams : {}),
+        isBuiltin ? 1 : 0,
+        b.enabled === false ? 0 : 1,
+        auth.user.id,
+        now,
+        now,
+      ],
+    );
+    await writeAuditLog(ctx.db, {
+      projectId,
+      userId: auth.user.id,
+      action: isBuiltin ? 'PLAN_SKILL_OVERRIDE' : 'PLAN_SKILL_UPSERT',
+      resourceType: 'planning_skill',
+      resourceId: rawId,
+      summary: `${isBuiltin ? '自定义覆盖内置' : '保存自定义'}规划 Skill「${name}」`,
+    });
+    const skills = await listProjectPlanningSkills(ctx, projectId);
+    return { ok: true, data: skills.find((s) => s.id === rawId) };
+  });
+
+  /** 一键恢复内置 Skill 为不可变出厂预设存档 */
+  app.post('/api/v1/projects/:projectId/planning/skills/:skillId/reset', async (req, reply) => {
+    const { projectId, skillId } = req.params as { projectId: string; skillId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'progress', 'write');
+    if (!auth) return;
+    const preset = getBuiltinSkillPreset(skillId);
+    if (!preset) {
+      return reply.code(404).send({ ok: false, code: 'NOT_BUILTIN', msg: '该 Skill 不是内置预设，无法恢复存档' });
+    }
+    await ctx.db.run('DELETE FROM planning_skills WHERE project_id = ? AND skill_id = ?', [projectId, skillId]);
+    await writeAuditLog(ctx.db, {
+      projectId,
+      userId: auth.user.id,
+      action: 'PLAN_SKILL_RESET',
+      resourceType: 'planning_skill',
+      resourceId: skillId,
+      summary: `恢复内置规划 Skill「${preset.name}」为出厂预设存档`,
+    });
+    return { ok: true, data: { ...preset, isCustomized: false } };
+  });
+
+  /** 删除自定义规划 Skill（内置 Skill 禁止删除） */
+  app.delete('/api/v1/projects/:projectId/planning/skills/:skillId', async (req, reply) => {
+    const { projectId, skillId } = req.params as { projectId: string; skillId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'progress', 'write');
+    if (!auth) return;
+    if (BUILTIN_PLANNING_SKILLS.some((s) => s.id === skillId)) {
+      return reply.code(400).send({ ok: false, code: 'BUILTIN_PROTECTED', msg: '内置预设 Skill 禁止删除，可停用或恢复预设存档' });
+    }
+    await ctx.db.run('DELETE FROM planning_skills WHERE project_id = ? AND skill_id = ?', [projectId, skillId]);
+    return { ok: true, data: { deleted: true } };
+  });
+
+  /** 通用开工就绪度检查报告 */
+  app.get('/api/v1/projects/:projectId/planning/readiness', async (req, reply) => {
+    const { projectId } = req.params as { projectId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'progress', 'read');
+    if (!auth) return;
+    const q = req.query as { sectionId?: string };
+    if (q.sectionId && !ctx.rbac.isSectionAllowed(auth.access, q.sectionId)) {
+      return reply.code(403).send({ ok: false, code: 'SECTION_FORBIDDEN', msg: '无权访问该标段' });
+    }
+    const proj = await ctx.db.queryOne<{ settings_json: string }>('SELECT settings_json FROM projects WHERE id = ?', [projectId]);
+    const settings = safeJson<ProjectSettings>(proj?.settings_json, {} as ProjectSettings);
+    const data = await evaluateProjectReadiness(ctx, projectId, auth.access.sectionScopes, settings, q.sectionId);
+    return { ok: true, data };
+  });
+
+  /** AI 规划师核心编排接口（LLM + Skill 提示词，离线自动优雅回退本地确定性 Skill 引擎，统一走 CPM 算日期） */
+  app.post('/api/v1/projects/:projectId/planning/agent-plan', async (req, reply) => {
+    const { projectId } = req.params as { projectId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'progress', 'read');
+    if (!auth) return;
+
+    const b = (req.body || {}) as {
+      sectionId?: string;
+      skillId?: string;
+      planLevel?: PlanLevel;
+      startDate?: string;
+      message?: string;
+      currentDraft?: PlanningDraftSpec | null;
+      methodParamsOverride?: Partial<PlanningMethodParams>;
+    };
+    if (b.sectionId && !ctx.rbac.isSectionAllowed(auth.access, b.sectionId)) {
+      return reply.code(403).send({ ok: false, code: 'SECTION_FORBIDDEN', msg: '无权操作该标段' });
+    }
+
+    const proj = await ctx.db.queryOne<{ name: string; settings_json: string }>('SELECT name, settings_json FROM projects WHERE id = ?', [projectId]);
+    const settings = safeJson<ProjectSettings>(proj?.settings_json, {} as ProjectSettings);
+
+    if (b.message?.trim()) {
+      const guard = inspectPromptSecurity(b.message, proj?.name);
+      if (!guard.allowed) {
+        return reply.code(400).send({ ok: false, code: 'PROMPT_BLOCKED', msg: guard.refusalReply });
+      }
+    }
+
+    const profile = await buildProjectPlanningProfile(ctx, projectId, auth.access.sectionScopes, b.sectionId);
+    const skills = await listProjectPlanningSkills(ctx, projectId);
+    const selectedSkill =
+      skills.find((s) => s.id === (b.skillId || profile.recommendedSkillId)) ||
+      skills.find((s) => s.enabled) ||
+      BUILTIN_PLANNING_SKILLS[0];
+    const methodParams = resolveMethodParams(settings, {
+      ...(selectedSkill.defaultParams || {}),
+      ...(b.methodParamsOverride || {}),
+    });
+
+    let weatherDelayDays = 0;
+    if (methodParams.parallel_batch.weatherDelayEnabled && settings.weather?.enabled) {
+      const w = await fetchProjectWeatherForecast(settings);
+      weatherDelayDays = w.rainyDays.length;
+    }
+
+    let draft: PlanningDraftSpec | null = null;
+    let assistantReply = '';
+    let usedAi = false;
+
+    const aiCfg = await ctx.configCenter.getConfig('ai');
+    const planningAiOn = settings.agent?.planningAgentEnabled !== false && aiCfg.enabled && aiCfg.baseUrl && aiCfg.apiKey;
+    if (planningAiOn) {
+      try {
+        const promptParts = [
+          selectedSkill.systemPrompt,
+          settings.agent?.planningPromptHint ? `项目专属规划口径：${settings.agent.planningPromptHint}` : '',
+          `请仅输出合法 JSON，严格匹配 Schema：{name, planLevel, method, skillId, startDate, targetEndDate?, rationale, risks:[], tasks:[{taskKey,name,groupName,workUnitCode?,durationDays,predecessors:[{key,type:"FS"|"SS",lagDays}],remark?}]}`,
+          `严禁编造不存在的 workUnitCode，只允许从给定 units[].code 中选取。日期与关键路径将由后端确定性 CPM 引擎重算。`,
+        ].filter(Boolean).join('\n');
+
+        const res = await fetch(`${aiCfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${aiCfg.apiKey}` },
+          body: JSON.stringify({
+            model: aiCfg.model,
+            temperature: 0.2,
+            max_tokens: 2400,
+            messages: [
+              { role: 'system', content: promptParts },
+              {
+                role: 'user',
+                content: JSON.stringify({
+                  userInstruction: b.message || `请按 ${selectedSkill.name} 生成施工规划`,
+                  planLevel: b.planLevel || 'phase',
+                  startDate: b.startDate || profile.plannedStartDate,
+                  methodParams,
+                  profile: {
+                    projectName: profile.projectName,
+                    projectType: profile.projectType,
+                    plannedStartDate: profile.plannedStartDate,
+                    plannedEndDate: profile.plannedEndDate,
+                    totalContractAmount: profile.totalContractAmount,
+                    boqCategories: profile.boqCategories,
+                    activePermitCount: profile.activePermitCount,
+                    openCriticalIssueCount: profile.openCriticalIssueCount,
+                    units: profile.units.slice(0, 24).map((u) => ({ code: u.code, name: u.name, region: u.region, amount: u.estimatedAmount, stage: u.currentStage })),
+                  },
+                  currentDraft: b.currentDraft || undefined,
+                }),
+              },
+            ],
+          }),
+          signal: AbortSignal.timeout(Math.min(aiCfg.timeoutMs || 30000, 45000)),
+        });
+        if (res.ok) {
+          const j = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          const text = String(j.choices?.[0]?.message?.content || '').trim();
+          const jsonText = text.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
+          const parsed = PlanningDraftSchema.safeParse(JSON.parse(jsonText));
+          if (parsed.success) {
+            draft = parsed.data;
+            usedAi = true;
+            assistantReply = `已通过 AI 模型结合「${selectedSkill.name}」生成结构化规划草案（共 ${draft.tasks.length} 项任务），并经后端 CPM 引擎完成日期与关键路径校验。`;
+          }
+        }
+      } catch {
+        // AI 不可用或结构校验未过时自动回退本地确定性 Skill 引擎
+      }
+    }
+
+    if (!draft) {
+      const local = buildLocalSkillDraft(profile, selectedSkill, methodParams, {
+        sectionId: b.sectionId,
+        planLevel: b.planLevel,
+        startDate: b.startDate,
+        message: b.message,
+        currentDraft: b.currentDraft,
+        weatherDelayDays,
+      });
+      draft = local.draft;
+      assistantReply = local.reply;
+    }
+
+    const cpm = computeCpmSchedule(draft.tasks, draft.startDate, {
+      criticalFloatThresholdDays: methodParams.cpm_wbs.criticalFloatThresholdDays,
+      targetEndDate: draft.method === 'milestone_pull' ? (methodParams.milestone_pull.targetEndDate || draft.targetEndDate || profile.plannedEndDate) : undefined,
+      reserveBufferDays: methodParams.milestone_pull.reserveBufferDays,
+    });
+
+    const readiness = await evaluateProjectReadiness(ctx, projectId, auth.access.sectionScopes, settings, b.sectionId);
+    const rdByCode = new Map(readiness.units.map((u) => [u.workUnitCode, u.readiness]));
+
+    return {
+      ok: true,
+      data: {
+        draft,
+        usedAi,
+        skillUsed: { id: selectedSkill.id, name: selectedSkill.name, method: selectedSkill.method, isCustomized: Boolean(selectedSkill.isCustomized) },
+        methodParams,
+        schedule: {
+          ...cpm,
+          tasks: cpm.tasks.map((t) => ({
+            ...t,
+            readiness: t.workUnitCode ? rdByCode.get(t.workUnitCode) : undefined,
+          })),
+        },
+        reply: assistantReply,
+      },
+    };
+  });
+
+  /** 两段式确认：将预览草案正式落库并可选锁定为基准基线 */
+  app.post('/api/v1/projects/:projectId/planning/apply-draft', async (req, reply) => {
+    const { projectId } = req.params as { projectId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'progress', 'write');
+    if (!auth) return;
+
+    const b = (req.body || {}) as {
+      draft?: unknown;
+      sectionId?: string;
+      lockAsBaseline?: boolean;
+      methodParams?: Partial<PlanningMethodParams>;
+    };
+    const parsed = PlanningDraftSchema.safeParse(b.draft);
+    if (!parsed.success) {
+      return reply.code(400).send({ ok: false, code: 'INVALID_DRAFT', msg: `规划草案结构非法：${parsed.error.issues[0]?.message || ''}` });
+    }
+    try {
+      const result = await applyPlanningDraftInternal(ctx, projectId, auth.user.id, auth.access.sectionScopes, {
+        draft: parsed.data,
+        sectionId: b.sectionId,
+        lockAsBaseline: b.lockAsBaseline,
+        methodParams: b.methodParams,
+      });
+      return { ok: true, data: result };
+    } catch (err) {
+      const msg = (err as Error).message;
+      const code = msg.startsWith('403:') ? 403 : 400;
+      return reply.code(code).send({ ok: false, code: code === 403 ? 'SECTION_FORBIDDEN' : 'VALIDATION', msg: msg.replace(/^\d+:/, '') });
+    }
+  });
+
+  /** 修改单条计划任务（工期/依赖/责任人/备注），默认触发整批 CPM 级联重算 */
+  app.patch('/api/v1/projects/:projectId/planning/items/:itemId', async (req, reply) => {
+    const { projectId, itemId } = req.params as { projectId: string; itemId: string };
+    const auth = await requireProjectModule(ctx, req, reply, projectId, 'progress', 'write');
+    if (!auth) return;
+
+    const item = await ctx.db.queryOne<Record<string, unknown>>(
+      'SELECT * FROM plan_items WHERE id = ? AND project_id = ?',
+      [itemId, projectId],
+    );
+    if (!item) return reply.code(404).send({ ok: false, code: 'NOT_FOUND', msg: '计划任务不存在' });
+    if (!ctx.rbac.isSectionAllowed(auth.access, String(item.section_id))) {
+      return reply.code(403).send({ ok: false, code: 'SECTION_FORBIDDEN', msg: '无权修改该标段任务' });
+    }
+
+    const b = (req.body || {}) as {
+      plannedDays?: number;
+      assignee?: string;
+      remark?: string;
+      predecessors?: PlanPredecessor[];
+    };
+    if (b.plannedDays !== undefined) {
+      await ctx.db.run('UPDATE plan_items SET planned_days = ? WHERE id = ?', [Math.max(1, Math.round(Number(b.plannedDays))), itemId]);
+    }
+    if (b.assignee !== undefined) {
+      await ctx.db.run('UPDATE plan_items SET assignee = ? WHERE id = ?', [String(b.assignee).trim(), itemId]);
+    }
+    if (b.remark !== undefined) {
+      await ctx.db.run('UPDATE plan_items SET remark = ? WHERE id = ?', [String(b.remark).trim(), itemId]);
+    }
+    if (Array.isArray(b.predecessors)) {
+      await ctx.db.run('UPDATE plan_items SET predecessors_json = ? WHERE id = ?', [JSON.stringify(b.predecessors), itemId]);
+    }
+
+    const batchId = String(item.batch_id);
+    const batch = await ctx.db.queryOne<Record<string, unknown>>('SELECT * FROM plan_batches WHERE id = ?', [batchId]);
+    const proj = await ctx.db.queryOne<{ settings_json: string }>('SELECT settings_json FROM projects WHERE id = ?', [projectId]);
+    const settings = safeJson<ProjectSettings>(proj?.settings_json, {} as ProjectSettings);
+    const methodParams = resolveMethodParams(settings);
+    const autoCascade = methodParams.cpm_wbs.autoCascadeOnEdit !== false;
+
+    const allItems = await ctx.db.query<Record<string, unknown>>(
+      'SELECT * FROM plan_items WHERE batch_id = ? ORDER BY seq_order ASC',
+      [batchId],
+    );
+
+    if (autoCascade && batch) {
+      const cpm = computeCpmSchedule(
+        allItems.map((r, i) => ({
+          taskKey: String(r.task_key || `T${i + 1}`),
+          name: String(r.work_unit_name || ''),
+          groupName: String(r.group_name || '通用分部'),
+          workUnitCode: r.work_unit_id ? String(r.work_unit_code || '') : undefined,
+          durationDays: Math.max(1, Number(r.planned_days || 1)),
+          predecessors: safeJson<PlanPredecessor[]>(r.predecessors_json, []),
+          difficultyScore: toSafeNumber(r.difficulty_score),
+        })),
+        String(batch.start_date || new Date().toISOString().slice(0, 10)),
+        { criticalFloatThresholdDays: methodParams.cpm_wbs.criticalFloatThresholdDays },
+      );
+
+      const now = nowTimestamp();
+      await ctx.db.transaction(async (tx) => {
+        for (let i = 0; i < allItems.length; i += 1) {
+          const r = allItems[i];
+          const ct = cpm.tasks[i];
+          await tx.run(
+            `UPDATE plan_items SET planned_start_date = ?, planned_end_date = ?, is_critical = ?, total_float_days = ? WHERE id = ?`,
+            [ct.plannedStartDate, ct.plannedEndDate, ct.isCritical ? 1 : 0, ct.totalFloatDays, String(r.id)],
+          );
+          if (batch.plan_type === 'baseline' && r.work_unit_id) {
+            await tx.run(
+              'UPDATE work_units SET planned_start_date = ?, planned_end_date = ?, updated_at = ? WHERE id = ? AND project_id = ?',
+              [ct.plannedStartDate, ct.plannedEndDate, now, String(r.work_unit_id), projectId],
+            );
+          }
+        }
+        await tx.run('UPDATE plan_batches SET start_date = ?, end_date = ?, updated_at = ? WHERE id = ?', [
+          cpm.startDate,
+          cpm.endDate,
+          now,
+          batchId,
+        ]);
+      });
+    }
+
+    const refreshed = await ctx.db.query<Record<string, unknown>>(
+      'SELECT * FROM plan_items WHERE batch_id = ? ORDER BY seq_order ASC',
+      [batchId],
+    );
+    const updatedBatch = await ctx.db.queryOne<Record<string, unknown>>('SELECT * FROM plan_batches WHERE id = ?', [batchId]);
+    return {
+      ok: true,
+      data: {
+        cascaded: autoCascade,
+        batch: updatedBatch ? rowToBatch(updatedBatch) : null,
+        items: refreshed.map(rowToItem),
+      },
+    };
   });
 }

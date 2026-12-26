@@ -13,7 +13,9 @@ import {
   WATERMARK_ICON_OPTIONS,
   WATERMARK_STYLE_PRESETS,
   createDefaultPhotoWatermarkConfig,
+  createDefaultPlanningConfig,
   createDefaultProjectAgentConfig,
+  createDefaultProjectSettings,
   createDefaultWeatherConfig,
   type ApiKeyRecord,
   type ApiStatsSummary,
@@ -28,14 +30,61 @@ import {
 } from '@pmp/shared';
 import { apiRequest } from '../api/client';
 import { useAppStore } from '../stores/app';
+import { clonePlain } from '../utils/clone';
 import FieldConfigEditor from '../components/FieldConfigEditor.vue';
+import PlanningConfigPanel from '../components/PlanningConfigPanel.vue';
+import MdIcon from '../components/MdIcon.vue';
 import { compressLogoToDataUrl, generateWatermarkPreviewDataUrl } from '../utils/photo-watermark';
 
 const route = useRoute();
 const store = useAppStore();
 const projectId = computed(() => String(route.params.projectId));
 
-const activeTab = ref<'settings' | 'agent' | 'watermark' | 'sync' | 'members' | 'rbac' | 'api' | 'feedback' | 'clauses' | 'health'>('settings');
+type AdminTab = 'settings' | 'agent' | 'planning' | 'watermark' | 'sync' | 'members' | 'rbac' | 'api' | 'feedback' | 'clauses' | 'health';
+const VALID_TABS: AdminTab[] = ['settings', 'agent', 'planning', 'watermark', 'sync', 'members', 'rbac', 'api', 'feedback', 'clauses', 'health'];
+const initTab = String(route.query.tab || 'settings') as AdminTab;
+const activeTab = ref<AdminTab>(VALID_TABS.includes(initTab) ? initTab : 'settings');
+watch(
+  () => route.query.tab,
+  (t) => {
+    const k = String(t || '') as AdminTab;
+    if (VALID_TABS.includes(k)) activeTab.value = k;
+  },
+);
+
+const ADMIN_NAV_GROUPS = computed<Array<{ title: string; items: Array<{ key: AdminTab; label: string; icon: string }> }>>(() => [
+  {
+    title: '基础模型',
+    items: [
+      { key: 'settings', label: '字段与规则', icon: 'tune' },
+      { key: 'clauses', label: '合同条款库', icon: 'description' },
+      { key: 'watermark', label: '照片水印', icon: 'photo' },
+    ],
+  },
+  {
+    title: '智能与规划',
+    items: [
+      { key: 'agent', label: 'AI 助手', icon: 'sparkle' },
+      { key: 'planning', label: '规划方法与 Skill', icon: 'schedule' },
+    ],
+  },
+  {
+    title: '成员与安全',
+    items: [
+      { key: 'members', label: '成员与标段', icon: 'users' },
+      { key: 'rbac', label: '角色与权限', icon: 'shield' },
+      { key: 'api', label: '开放 API 与监控', icon: 'key' },
+    ],
+  },
+  {
+    title: '集成与运维',
+    items: [
+      { key: 'sync', label: '外部同步与天气', icon: 'sync' },
+      { key: 'feedback', label: `反馈工单 (${feedbackList.value.length})`, icon: 'feedback' },
+      { key: 'health', label: '数据健康体检', icon: 'health' },
+    ],
+  },
+]);
 const settingsDraft = ref<ProjectSettings | null>(null);
 const wmPreviewUrl = ref('');
 const wmFieldLabels: Array<{ key: keyof NonNullable<ProjectSettings['watermark']>['fields']; label: string }> = [
@@ -90,20 +139,81 @@ const newMember = reactive<{ userId: string; roleCode: ProjectRoleCode; unitName
 });
 const newClause = reactive({ clauseNo: '', title: '', content: '', penaltyStandard: '' });
 
+const loading = ref(false);
+const loadErrors = ref<string[]>([]);
+
+function normalizeDraft(raw?: Partial<ProjectSettings> | null): ProjectSettings {
+  const def = createDefaultProjectSettings();
+  const src = clonePlain(raw || {});
+  const defAgent = createDefaultProjectAgentConfig();
+  const defWm = createDefaultPhotoWatermarkConfig();
+  const defWeather = createDefaultWeatherConfig();
+  const defPlan = createDefaultPlanningConfig();
+  return {
+    ...def,
+    ...src,
+    boqCoreLabels: { ...def.boqCoreLabels, ...(src.boqCoreLabels || {}) },
+    stageConfig: {
+      stages: Array.isArray(src.stageConfig?.stages) && src.stageConfig.stages.length > 0 ? src.stageConfig.stages : def.stageConfig.stages,
+      completedStages: Array.isArray(src.stageConfig?.completedStages) && src.stageConfig.completedStages.length > 0 ? src.stageConfig.completedStages : def.stageConfig.completedStages,
+    },
+    settlementRates: { ...def.settlementRates, ...(src.settlementRates || {}) },
+    unitFields: Array.isArray(src.unitFields) ? src.unitFields : def.unitFields,
+    boqFields: Array.isArray(src.boqFields) ? src.boqFields : def.boqFields,
+    milestonePercents: Array.isArray(src.milestonePercents) && src.milestonePercents.length > 0 ? src.milestonePercents : def.milestonePercents,
+    enabledModules: Array.isArray(src.enabledModules) && src.enabledModules.length > 0 ? src.enabledModules : def.enabledModules,
+    agent: {
+      ...defAgent,
+      ...(src.agent || {}),
+      readTools: Array.isArray(src.agent?.readTools) ? src.agent.readTools : defAgent.readTools,
+      writableKinds: Array.isArray(src.agent?.writableKinds) ? src.agent.writableKinds : defAgent.writableKinds,
+      quickPrompts: Array.isArray(src.agent?.quickPrompts) ? src.agent.quickPrompts : defAgent.quickPrompts,
+    },
+    watermark: {
+      ...defWm,
+      ...(src.watermark || {}),
+      fields: { ...defWm.fields, ...(src.watermark?.fields || {}) },
+      extraFieldKeys: Array.isArray(src.watermark?.extraFieldKeys) ? src.watermark.extraFieldKeys : defWm.extraFieldKeys,
+      customFields: Array.isArray(src.watermark?.customFields) ? src.watermark.customFields : defWm.customFields,
+    },
+    weather: { ...defWeather, ...(src.weather || {}) },
+    planning: {
+      ...defPlan,
+      ...(src.planning || {}),
+      methodParams: {
+        cpm_wbs: { ...defPlan.methodParams!.cpm_wbs, ...(src.planning?.methodParams?.cpm_wbs || {}) },
+        flow_section: { ...defPlan.methodParams!.flow_section, ...(src.planning?.methodParams?.flow_section || {}) },
+        parallel_batch: { ...defPlan.methodParams!.parallel_batch, ...(src.planning?.methodParams?.parallel_batch || {}) },
+        milestone_pull: { ...defPlan.methodParams!.milestone_pull, ...(src.planning?.methodParams?.milestone_pull || {}) },
+      },
+      readinessRules: {
+        ...defPlan.readinessRules!,
+        ...(src.planning?.readinessRules || {}),
+        customChecks: Array.isArray(src.planning?.readinessRules?.customChecks)
+          ? src.planning.readinessRules.customChecks
+          : defPlan.readinessRules!.customChecks,
+      },
+      difficultyFactors: Array.isArray(src.planning?.difficultyFactors) && src.planning.difficultyFactors.length > 0
+        ? src.planning.difficultyFactors
+        : defPlan.difficultyFactors,
+      defaultProcess: { ...defPlan.defaultProcess, ...(src.planning?.defaultProcess || {}) },
+    },
+  };
+}
+
 async function loadAll() {
-  if (store.currentProject) {
-    settingsDraft.value = structuredClone(store.currentProject.settings);
-    if (!settingsDraft.value.agent) {
-      settingsDraft.value.agent = createDefaultProjectAgentConfig();
-    }
-    if (!settingsDraft.value.watermark) {
-      settingsDraft.value.watermark = createDefaultPhotoWatermarkConfig();
-    }
-    if (!settingsDraft.value.weather) {
-      settingsDraft.value.weather = createDefaultWeatherConfig();
+  loading.value = true;
+  loadErrors.value = [];
+  settingsDraft.value = normalizeDraft(store.currentProject?.settings);
+  if (!store.currentProject || store.currentProject.id !== projectId.value) {
+    try {
+      await store.selectProject(projectId.value);
+      settingsDraft.value = normalizeDraft(store.currentProject?.settings);
+    } catch (err) {
+      loadErrors.value.push(`项目信息: ${(err as Error).message}`);
     }
   }
-  const [mRes, uRes, sRes, rRes, pRes, cRes, hRes, kRes, stRes, fbRes, scRes, slRes] = await Promise.all([
+  const results = await Promise.allSettled([
     apiRequest<typeof members.value>(`/api/v1/projects/${projectId.value}/members`),
     apiRequest<typeof allUsers.value>('/api/v1/system/users'),
     apiRequest<typeof sections.value>(`/api/v1/projects/${projectId.value}/sections`),
@@ -117,18 +227,31 @@ async function loadAll() {
     apiRequest<ExternalSyncConnectorRecord[]>(`/api/v1/projects/${projectId.value}/sync-connectors`),
     apiRequest<ExternalSyncLogRecord[]>(`/api/v1/projects/${projectId.value}/sync-connectors/logs`),
   ]);
-  members.value = mRes;
-  allUsers.value = uRes;
-  sections.value = sRes;
-  roles.value = rRes;
-  rbacMatrix.value = pRes;
-  clauses.value = cRes;
-  healthReport.value = hRes;
-  apiKeys.value = kRes;
-  apiStats.value = stRes;
-  feedbackList.value = fbRes;
-  syncConnectors.value = scRes;
-  syncLogs.value = slRes;
+  const labels = ['成员列表', '全局用户', '标段', '角色', '权限矩阵', '条款库', '健康体检', 'API密钥', 'API监控', '反馈工单', '同步连接器', '同步日志'];
+  const errs: string[] = [];
+  const take = <T>(idx: number, assign: (val: T) => void) => {
+    const r = results[idx];
+    if (r.status === 'fulfilled') assign(r.value as T);
+    else errs.push(`${labels[idx]}: ${(r.reason as Error)?.message || '加载失败'}`);
+  };
+  take<typeof members.value>(0, (v) => (members.value = v));
+  take<typeof allUsers.value>(1, (v) => (allUsers.value = v));
+  take<typeof sections.value>(2, (v) => (sections.value = v));
+  take<ProjectCustomRole[]>(3, (v) => (roles.value = v));
+  take<NonNullable<typeof rbacMatrix.value>>(4, (v) => (rbacMatrix.value = v));
+  take<typeof clauses.value>(5, (v) => (clauses.value = v));
+  take<NonNullable<typeof healthReport.value>>(6, (v) => (healthReport.value = v));
+  take<ApiKeyRecord[]>(7, (v) => (apiKeys.value = v));
+  take<ApiStatsSummary>(8, (v) => (apiStats.value = v));
+  take<UserFeedbackRecord[]>(9, (v) => (feedbackList.value = v));
+  take<ExternalSyncConnectorRecord[]>(10, (v) => (syncConnectors.value = v));
+  take<ExternalSyncLogRecord[]>(11, (v) => (syncLogs.value = v));
+  if (errs.length > 0) {
+    loadErrors.value.push(...errs);
+    store.toast(`部分设置数据加载失败：${errs[0]}`, 'warn');
+  }
+  loading.value = false;
+  if (activeTab.value === 'watermark') refreshWmPreview();
 }
 
 onMounted(loadAll);
@@ -373,19 +496,41 @@ async function addClause() {
 </script>
 
 <template>
-  <div class="card" style="display: grid; gap: 14px">
-    <div class="tabs">
-      <button class="tab-btn" :class="{ active: activeTab === 'settings' }" @click="activeTab = 'settings'">字段与规则配置</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'agent' }" @click="activeTab = 'agent'">🤖 Agent 业务配置</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'watermark' }" @click="activeTab = 'watermark'">📷 照片水印配置</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'sync' }" @click="activeTab = 'sync'">🔗 外部同步与天气</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'members' }" @click="activeTab = 'members'">成员与标段授权</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'rbac' }" @click="activeTab = 'rbac'">角色权限矩阵</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'api' }" @click="activeTab = 'api'">🔑 开放 API 与监控</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'feedback' }" @click="activeTab = 'feedback'">💬 反馈工单 ({{ feedbackList.length }})</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'clauses' }" @click="activeTab = 'clauses'">合同条款库</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'health' }" @click="activeTab = 'health'">数据健康体检</button>
+  <div class="page-wrap">
+    <div class="page-head">
+      <div>
+        <h2 class="page-title">项目设置</h2>
+        <div class="page-sub">{{ store.currentProject?.name || '当前项目' }} · 基础字段、规划 Skill、成员权限与外部集成配置</div>
+      </div>
     </div>
+
+    <div class="settings-shell">
+      <nav class="settings-nav" aria-label="项目设置导航">
+        <template v-for="grp in ADMIN_NAV_GROUPS" :key="grp.title">
+          <div class="settings-group-label">{{ grp.title }}</div>
+          <button
+            v-for="it in grp.items"
+            :key="it.key"
+            type="button"
+            class="settings-nav-item"
+            :class="{ active: activeTab === it.key }"
+            @click="activeTab = it.key"
+          >
+            <MdIcon :name="it.icon" :size="16" />
+            <span>{{ it.label }}</span>
+          </button>
+        </template>
+      </nav>
+
+      <div class="settings-pane">
+        <div class="card" style="display: grid; gap: 14px">
+          <div
+            v-if="loadErrors.length > 0"
+            style="display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; background: var(--warn-weak); color: var(--text-1); font-size: 12px"
+          >
+            <span>部分配置数据未完整加载：{{ loadErrors.slice(0, 2).join('；') }}</span>
+            <button type="button" class="btn btn-sm" @click="loadAll">重试加载</button>
+          </div>
 
     <!-- 1. 字段与规则 -->
     <div v-if="activeTab === 'settings' && settingsDraft" style="display: grid; gap: 14px">
@@ -407,6 +552,7 @@ async function addClause() {
         <label><input v-model="settingsDraft.agent.chatEnabled" type="checkbox" /> 启用本项目悬浮 AI 助手</label>
         <label><input v-model="settingsDraft.agent.dashboardAgentEnabled" type="checkbox" /> 启用本项目总览看板 Agent 编排</label>
         <label><input v-model="settingsDraft.agent.attachmentRecognitionEnabled" type="checkbox" /> 启用图片/PDF 附件识别填单</label>
+        <label><input v-model="settingsDraft.agent.planningAgentEnabled" type="checkbox" /> 启用施工规划 AI 规划师</label>
       </div>
 
       <div class="grid-12" style="gap: 14px">
@@ -436,6 +582,8 @@ async function addClause() {
       <div>
         <label class="field-label">本项目专属口径提示词（注入本项目对话上下文）</label>
         <textarea v-model="settingsDraft.agent.projectPromptHint" class="textarea" rows="3" placeholder="例如：本项目一标段负责土建管网，登记变更时需注明是否涉及管线迁改。" />
+        <label class="field-label" style="margin-top: 8px">施工规划 AI 规划师专属提示词（显性化配置，叠加在所选 Skill Prompt 之后）</label>
+        <textarea v-model="settingsDraft.agent.planningPromptHint" class="textarea" rows="2" placeholder="例如：雨季尽量避开深基坑大面积开挖；优先安排已完成迁改的标段进场。" />
       </div>
 
       <div>
@@ -654,6 +802,10 @@ async function addClause() {
     </div>
 
     <!-- 3. RBAC 矩阵 -->
+    <div v-else-if="activeTab === 'rbac' && !rbacMatrix" class="card" style="text-align: center; padding: 32px; color: var(--muted)">
+      <div>{{ loading ? '正在加载角色权限矩阵...' : '暂无权限矩阵数据或当前账号无访问权限' }}</div>
+      <button v-if="!loading" type="button" class="btn btn-sm" style="margin-top: 10px" @click="loadAll">重新加载</button>
+    </div>
     <div v-else-if="activeTab === 'rbac' && rbacMatrix" style="display: grid; gap: 12px">
       <div class="card" style="background: var(--fill-2); display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end">
         <input v-model="newRole.roleCode" class="input" style="max-width: 170px" placeholder="角色编码 如 qa_auditor" />
@@ -807,6 +959,10 @@ async function addClause() {
     </div>
 
     <!-- 5. 数据健康体检 -->
+    <div v-else-if="activeTab === 'health' && !healthReport" class="card" style="text-align: center; padding: 32px; color: var(--muted)">
+      <div>{{ loading ? '正在扫描项目数据健康状况...' : '暂无健康体检报告，请重试扫描' }}</div>
+      <button v-if="!loading" type="button" class="btn btn-sm" style="margin-top: 10px" @click="loadAll">重新扫描</button>
+    </div>
     <div v-else-if="activeTab === 'health' && healthReport" style="display: grid; gap: 12px">
       <div class="card" style="background: var(--brand-weak-2); display: flex; justify-content: space-between; align-items: center">
         <div>
@@ -830,6 +986,14 @@ async function addClause() {
         </table>
       </div>
     </div>
+
+    <!-- 1.8 施工规划方法参数、就绪检查与 Skill 存档配置 -->
+    <PlanningConfigPanel
+      v-else-if="activeTab === 'planning' && settingsDraft"
+      :project-id="projectId"
+      :settings="settingsDraft"
+      @saved="loadAll"
+    />
 
     <!-- 外部同步与插件化天气 -->
     <div v-else-if="activeTab === 'sync' && settingsDraft?.weather" style="display: grid; gap: 14px">
@@ -954,6 +1118,9 @@ async function addClause() {
         <div class="modal-foot">
           <button class="btn" @click="overrideModalUser = null">取消</button>
           <button class="btn btn-primary" @click="saveUserOverrides">保存覆写</button>
+        </div>
+      </div>
+    </div>
         </div>
       </div>
     </div>

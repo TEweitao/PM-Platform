@@ -4,29 +4,106 @@
  * @description 全局系统治理与外部资源加密配置中心：
  * 脱离环境变量硬编码，集中管理品牌、身份认证(本地/飞书/OIDC)、文件存储(本地/S3)、通知渠道、AI 网关、外部扩展应用插槽与全局用户。
  */
-import { onMounted, reactive, ref } from 'vue';
+import { onMounted, reactive, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { apiRequest } from '../api/client';
 import { useAppStore } from '../stores/app';
+import MdIcon from '../components/MdIcon.vue';
+import AgentConfigView from './AgentConfigView.vue';
 
+const route = useRoute();
 const store = useAppStore();
-const activeTab = ref<'brand' | 'auth' | 'storage' | 'notify' | 'ai' | 'ext' | 'users'>('brand');
+type SysTab = 'brand' | 'users' | 'auth' | 'storage' | 'notify' | 'ext' | 'agent';
+const VALID_SYS_TABS: SysTab[] = ['brand', 'users', 'auth', 'storage', 'notify', 'ext', 'agent'];
+const initTab = String(route.query.tab || 'brand') as SysTab;
+const activeTab = ref<SysTab>(VALID_SYS_TABS.includes(initTab) ? initTab : 'brand');
+watch(
+  () => route.query.tab,
+  (t) => {
+    const k = String(t || '') as SysTab;
+    if (VALID_SYS_TABS.includes(k)) activeTab.value = k;
+  },
+);
+
+const NAV_GROUPS: Array<{ title: string; items: Array<{ key: SysTab; label: string; icon: string }> }> = [
+  {
+    title: '平台与账号',
+    items: [
+      { key: 'brand', label: '基础品牌', icon: 'brand' },
+      { key: 'users', label: '全局用户', icon: 'users' },
+    ],
+  },
+  {
+    title: '认证与集成',
+    items: [
+      { key: 'auth', label: '身份认证', icon: 'shield' },
+      { key: 'storage', label: '文件存储', icon: 'cloud' },
+      { key: 'notify', label: '通知渠道', icon: 'bell' },
+      { key: 'ext', label: '外部扩展插槽', icon: 'apps' },
+    ],
+  },
+  {
+    title: '智能引擎',
+    items: [{ key: 'agent', label: 'AI 与 Agent 引擎', icon: 'sparkle' }],
+  },
+];
 
 const configs = ref<Record<string, Record<string, unknown>> | null>(null);
 const users = ref<Array<{ id: string; username: string; displayName: string; unitName: string; isSuperAdmin: boolean; status: string }>>([]);
 const extApps = ref<Array<{ id: string; projectId: string | null; name: string; subtitle: string; url: string; openMode: 'new_tab' | 'iframe'; enabled: boolean; passContext?: boolean }>>([]);
+const loading = ref(false);
+const loadError = ref('');
 
 const newUser = reactive({ username: '', displayName: '', password: '', unitName: '', isSuperAdmin: false });
 const newExt = reactive({ name: '', subtitle: '', url: '', openMode: 'new_tab' as 'new_tab' | 'iframe', projectId: '', passContext: false });
 
+function normalizeSystemConfigs(raw?: Record<string, Record<string, unknown>> | null): Record<string, Record<string, unknown>> {
+  const src = raw || {};
+  const auth = (src.auth || {}) as Record<string, unknown>;
+  const storage = (src.storage || {}) as Record<string, unknown>;
+  const notify = (src.notify || {}) as Record<string, unknown>;
+  return {
+    brand: { siteTitle: '工程项目管理平台', subtitle: '', timezone: 'Asia/Shanghai', ...(src.brand || {}) },
+    auth: {
+      localEnabled: true,
+      ...auth,
+      feishu: { enabled: false, appId: '', appSecret: '', redirectUri: '', ...((auth.feishu as Record<string, unknown>) || {}) },
+      oidc: { enabled: false, providerName: '', issuerUrl: '', clientId: '', clientSecret: '', redirectUri: '', ...((auth.oidc as Record<string, unknown>) || {}) },
+    },
+    storage: {
+      driver: 'local',
+      localBaseDir: './data/uploads',
+      maxUploadMb: 50,
+      ...storage,
+      s3: { endpoint: '', region: 'auto', bucket: '', accessKeyId: '', secretAccessKey: '', ...((storage.s3 as Record<string, unknown>) || {}) },
+    },
+    notify: {
+      ...notify,
+      feishuWebhook: { enabled: false, url: '', secret: '', ...((notify.feishuWebhook as Record<string, unknown>) || {}) },
+      dingtalkWebhook: { enabled: false, url: '', secret: '', ...((notify.dingtalkWebhook as Record<string, unknown>) || {}) },
+      customWebhook: { enabled: false, url: '', hmacSecret: '', ...((notify.customWebhook as Record<string, unknown>) || {}) },
+    },
+    ai: { ...(src.ai || {}) },
+  };
+}
+
 async function loadAll() {
-  const [cfgRes, uRes, eRes] = await Promise.all([
+  loading.value = true;
+  loadError.value = '';
+  const [cfgRes, uRes, eRes] = await Promise.allSettled([
     apiRequest<Record<string, Record<string, unknown>>>('/api/v1/system/configs'),
     apiRequest<typeof users.value>('/api/v1/system/users'),
     apiRequest<typeof extApps.value>('/api/v1/system/external-apps?includeDisabled=1'),
   ]);
-  configs.value = cfgRes;
-  users.value = uRes;
-  extApps.value = eRes;
+  const errs: string[] = [];
+  if (cfgRes.status === 'fulfilled') configs.value = normalizeSystemConfigs(cfgRes.value);
+  else errs.push(`系统配置: ${(cfgRes.reason as Error)?.message || '加载失败'}`);
+  if (uRes.status === 'fulfilled') users.value = uRes.value;
+  else errs.push(`用户列表: ${(uRes.reason as Error)?.message || '加载失败'}`);
+  if (eRes.status === 'fulfilled') extApps.value = eRes.value;
+  else errs.push(`外部应用: ${(eRes.reason as Error)?.message || '加载失败'}`);
+  if (errs.length > 0) loadError.value = errs.join('；');
+  loading.value = false;
 }
 
 onMounted(loadAll);
@@ -93,25 +170,51 @@ async function removeExtApp(id: string) {
 </script>
 
 <template>
-  <div class="card" style="display: grid; gap: 14px">
-    <div class="card-header">
+  <div class="page-wrap">
+    <div class="page-head">
       <div>
-        <h3 class="card-title">系统级外部资源配置与治理中心</h3>
-        <div style="font-size: 12px; color: var(--muted)">所有第三方凭据均使用 AES-256-GCM 加密存库，默认零外部依赖运行</div>
+        <h2 class="page-title">系统管理</h2>
+        <div class="page-sub">全局品牌、认证存储、外部扩展与 AI 引擎配置（凭据均通过 AES-256-GCM 加密存库）</div>
       </div>
     </div>
 
-    <div class="tabs">
-      <button class="tab-btn" :class="{ active: activeTab === 'brand' }" @click="activeTab = 'brand'">基础品牌</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'auth' }" @click="activeTab = 'auth'">身份认证 (本地/飞书/OIDC)</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'storage' }" @click="activeTab = 'storage'">文件存储 (本地/S3)</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'notify' }" @click="activeTab = 'notify'">通知与 Webhook</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'ai' }" @click="activeTab = 'ai'">AI 大模型网关</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'ext' }" @click="activeTab = 'ext'">外部扩展插槽</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'users' }" @click="activeTab = 'users'">全局用户管理</button>
-    </div>
+    <div class="settings-shell">
+      <nav class="settings-nav" aria-label="系统管理导航">
+        <template v-for="grp in NAV_GROUPS" :key="grp.title">
+          <div class="settings-group-label">{{ grp.title }}</div>
+          <button
+            v-for="it in grp.items"
+            :key="it.key"
+            type="button"
+            class="settings-nav-item"
+            :class="{ active: activeTab === it.key }"
+            @click="activeTab = it.key"
+          >
+            <MdIcon :name="it.icon" :size="16" />
+            <span>{{ it.label }}</span>
+          </button>
+        </template>
+      </nav>
 
-    <template v-if="configs">
+      <div class="settings-pane">
+        <div class="card" style="display: grid; gap: 14px">
+          <div
+            v-if="loadError"
+            style="display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; background: var(--warn-weak); font-size: 12px"
+          >
+            <span>{{ loadError }}</span>
+            <button type="button" class="btn btn-sm" @click="loadAll">重新加载</button>
+          </div>
+          <!-- AI 与 Agent 统一配置中心（独立加载，不阻塞也不依赖 configs） -->
+          <AgentConfigView v-if="activeTab === 'agent'" :embedded="true" />
+          <div
+            v-else-if="['brand', 'auth', 'storage', 'notify'].includes(activeTab) && !configs"
+            style="text-align: center; padding: 32px; color: var(--muted)"
+          >
+            <div>{{ loading ? '正在加载系统配置...' : '未能加载系统配置（仅超级管理员可查看和修改）' }}</div>
+            <button v-if="!loading" type="button" class="btn btn-sm" style="margin-top: 10px" @click="loadAll">重新加载</button>
+          </div>
+          <template v-else-if="configs">
       <!-- Brand -->
       <div v-if="activeTab === 'brand'" class="grid-12" style="gap: 12px">
         <div class="col-6"><label class="field-label">平台标题</label><input v-model="configs.brand.siteTitle" class="input" /></div>
@@ -191,25 +294,6 @@ async function removeExtApp(id: string) {
           <button class="btn btn-primary" @click="saveCategory('notify')">保存通知配置</button>
         </div>
       </div>
-
-      <!-- AI Gateway -->
-      <div v-else-if="activeTab === 'ai'" style="display: grid; gap: 12px">
-        <div class="card" style="background: var(--brand-weak-2); display: flex; justify-content: space-between; align-items: center">
-          <span style="font-size: 13px">模型路由、多模态识图、运行护栏及调用监控已收口至独立的「Agent 配置中心」。</span>
-          <RouterLink class="btn btn-sm btn-primary" to="/agent-config">前往 Agent 配置中心 →</RouterLink>
-        </div>
-        <label><input v-model="configs.ai.enabled" type="checkbox" /> 启用外部 OpenAI 兼容 AI 网关（未启用时总览 Agent 自动使用本地智能规则）</label>
-        <div class="grid-12" style="gap: 10px">
-          <div class="col-6"><label class="field-label">供应商名称</label><input v-model="configs.ai.providerName" class="input" /></div>
-          <div class="col-6"><label class="field-label">模型名称</label><input v-model="configs.ai.model" class="input" placeholder="如：deepseek-chat / gpt-4o-mini" /></div>
-          <div class="col-6"><label class="field-label">Base URL</label><input v-model="configs.ai.baseUrl" class="input" placeholder="https://api.deepseek.com/v1" /></div>
-          <div class="col-6"><label class="field-label">API Key</label><input v-model="configs.ai.apiKey" class="input" placeholder="sk-..." /></div>
-        </div>
-        <div style="display: flex; justify-content: flex-end; gap: 8px">
-          <button class="btn" @click="testCategory('ai')">连通性测试</button>
-          <button class="btn btn-primary" @click="saveCategory('ai')">保存 AI 配置</button>
-        </div>
-      </div>
     </template>
 
     <!-- 外部扩展应用插槽 -->
@@ -264,6 +348,9 @@ async function removeExtApp(id: string) {
             </tr>
           </tbody>
         </table>
+      </div>
+    </div>
+        </div>
       </div>
     </div>
   </div>

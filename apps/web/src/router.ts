@@ -10,16 +10,13 @@ import ProjectsView from './views/ProjectsView.vue';
 import DashboardView from './views/DashboardView.vue';
 import BoqView from './views/BoqView.vue';
 import LedgerView from './views/LedgerView.vue';
-import MilestonesView from './views/MilestonesView.vue';
 import ProgressView from './views/ProgressView.vue';
 import SettlementView from './views/SettlementView.vue';
 import NoticePrintView from './views/NoticePrintView.vue';
 import DocumentsView from './views/DocumentsView.vue';
-import DailyScheduleView from './views/DailyScheduleView.vue';
 import PlanningView from './views/PlanningView.vue';
 import ProjectAdminView from './views/ProjectAdminView.vue';
 import SystemAdminView from './views/SystemAdminView.vue';
-import AgentConfigView from './views/AgentConfigView.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -27,16 +24,16 @@ export const router = createRouter({
     { path: '/setup', component: SetupView, meta: { public: true, noShell: true } },
     { path: '/login', component: LoginView, meta: { public: true, noShell: true } },
     { path: '/projects', component: ProjectsView },
-    { path: '/agent-config', component: AgentConfigView },
+    { path: '/agent-config', redirect: '/system-admin?tab=agent' },
     { path: '/system-admin', component: SystemAdminView },
     { path: '/p/:projectId/dashboard', component: DashboardView },
     { path: '/p/:projectId/boq', component: BoqView },
     { path: '/p/:projectId/ledger', component: LedgerView },
-    { path: '/p/:projectId/milestones', component: MilestonesView },
+    { path: '/p/:projectId/milestones', redirect: (to) => `/p/${to.params.projectId}/planning?tab=milestones` },
     { path: '/p/:projectId/progress', component: ProgressView },
     { path: '/p/:projectId/settlement', component: SettlementView },
     { path: '/p/:projectId/docs', component: DocumentsView },
-    { path: '/p/:projectId/daily', component: DailyScheduleView },
+    { path: '/p/:projectId/daily', redirect: (to) => `/p/${to.params.projectId}/progress?tab=daily` },
     { path: '/p/:projectId/planning', component: PlanningView },
     { path: '/p/:projectId/notice/:recordId', component: NoticePrintView },
     { path: '/p/:projectId/admin', component: ProjectAdminView },

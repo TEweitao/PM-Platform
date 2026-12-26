@@ -18,6 +18,7 @@ import type {
 } from '@pmp/shared';
 import { apiRequest, apiUploadForm, authorizedUrl } from '../api/client';
 import { useAppStore } from '../stores/app';
+import { clonePlain } from '../utils/clone';
 import { generateOfficialSealPng, removeWhiteBgToPngFile } from '../utils/seal-canvas';
 import DocSealStudio from '../components/DocSealStudio.vue';
 
@@ -375,7 +376,7 @@ async function submitTemplateUpload() {
 }
 
 function openEditTemplate(t: DocTemplateRecord) {
-  editingTpl.value = structuredClone(t);
+  editingTpl.value = clonePlain(t);
 }
 
 async function saveTemplateMapping() {
@@ -558,35 +559,33 @@ watch(projectId, loadAll);
 </script>
 
 <template>
-  <div style="display: grid; gap: 16px">
-    <div class="card no-print">
-      <div class="card-header">
-        <div>
-          <h3 class="card-title">文档模板与电子签章中心</h3>
-          <div style="font-size: 12px; color: var(--muted)">
-            支持自主导入 Word(.docx) / Excel(.xlsx) / HTML 模板，按规格字段自动填充并加盖受控电子章
-          </div>
-        </div>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap">
-          <button class="btn btn-sm" @click="showVerifyModal = true; verifyResult = null">🔍 防伪核验</button>
-          <button class="btn btn-sm" @click="showVarDrawer = !showVarDrawer">📖 规格字段字典</button>
-          <button v-if="canWriteDoc" class="btn btn-sm" @click="importPresets('all')">📘 加载内置样板</button>
-          <button v-if="canWriteDoc" class="btn btn-sm btn-primary" @click="activeTab = 'templates'; showUploadModal = true">
-            + 导入文档模板
-          </button>
-        </div>
+  <div class="page-wrap">
+    <div class="page-head no-print">
+      <div>
+        <h2 class="page-title">文档与签章</h2>
+        <div class="page-sub">支持 Word / Excel / HTML 模板导入、规格字段填充、受控电子签章与防伪核验</div>
       </div>
+      <div class="toolbar-row">
+        <button class="btn" @click="showVerifyModal = true; verifyResult = null">防伪核验</button>
+        <button class="btn" @click="showVarDrawer = !showVarDrawer">字段字典</button>
+        <button v-if="canWriteDoc" class="btn" @click="importPresets('all')">加载内置样板</button>
+        <button v-if="canWriteDoc" class="btn btn-primary" @click="activeTab = 'templates'; showUploadModal = true">
+          导入模板
+        </button>
+      </div>
+    </div>
 
-      <div class="tabs" style="margin-bottom: 0">
-        <button class="tab-btn" :class="{ active: activeTab === 'generate' }" @click="activeTab = 'generate'">📝 生成与打印文档</button>
+    <div class="card no-print" style="padding-top: 4px; padding-bottom: 4px">
+      <div class="tabs" style="margin-bottom: 0; border-bottom: none">
+        <button class="tab-btn" :class="{ active: activeTab === 'generate' }" @click="activeTab = 'generate'">生成与签发</button>
         <button class="tab-btn" :class="{ active: activeTab === 'templates' }" @click="activeTab = 'templates'">
-          📄 模板中心 ({{ templates.length }})
+          模板库 <span class="tab-badge">{{ templates.length }}</span>
         </button>
         <button class="tab-btn" :class="{ active: activeTab === 'seals' }" @click="activeTab = 'seals'">
-          💮 电子章库 ({{ seals.length }})
+          电子印章 <span class="tab-badge">{{ seals.length }}</span>
         </button>
         <button class="tab-btn" :class="{ active: activeTab === 'generations' }" @click="activeTab = 'generations'">
-          🗂️ 生成与用章台账 ({{ generations.length }})
+          签发台账 <span class="tab-badge">{{ generations.length }}</span>
         </button>
       </div>
     </div>

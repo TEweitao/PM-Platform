@@ -10,6 +10,7 @@ import * as XLSX from 'xlsx';
 import type { ProjectSettings } from '@pmp/shared';
 import { apiRequest, apiUpload, authorizedUrl } from '../api/client';
 import { useAppStore } from '../stores/app';
+import { clonePlain } from '../utils/clone';
 import ExcelImportModal from '../components/ExcelImportModal.vue';
 import FieldConfigEditor from '../components/FieldConfigEditor.vue';
 import ImageViewer, { type ViewerMediaItem } from '../components/ImageViewer.vue';
@@ -281,7 +282,7 @@ async function exportZip() {
 }
 
 function openFieldConfigModal() {
-  draftSettings.value = structuredClone(settings.value);
+  draftSettings.value = clonePlain(settings.value);
   showFieldConfig.value = true;
 }
 
@@ -318,51 +319,51 @@ async function saveNewUnit() {
 </script>
 
 <template>
-  <div style="display: grid; gap: 16px">
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h3 class="card-title">{{ settings.unitLabel || '作业单元' }}与工程量清单管理</h3>
-          <div style="font-size: 12px; color: var(--muted)">支持自定义扩展字段、动态 Excel 示例导出与列映射批量导入</div>
-        </div>
-        <div v-if="store.canWrite('boq')" style="display: flex; gap: 8px; flex-wrap: wrap">
-          <button v-if="store.canWrite('admin')" class="btn btn-sm" @click="openFieldConfigModal">⚙️ 字段配置</button>
-          <button class="btn btn-sm" @click="importTarget = 'boq'">导入清单字典</button>
-          <button class="btn btn-sm" @click="importTarget = 'units'">导入{{ settings.unitLabel || '单元' }}</button>
-          <button class="btn btn-sm btn-primary" @click="importTarget = 'unit_quantities'">导入单元工程量</button>
-        </div>
+  <div class="page-wrap">
+    <div class="page-head">
+      <div>
+        <h2 class="page-title">工程主数据</h2>
+        <div class="page-sub">维护{{ settings.unitLabel || '作业单元' }}、工程量清单与{{ settings.sectionLabel || '标段' }}基线，支持动态字段与 Excel 导入</div>
       </div>
+      <div v-if="store.canWrite('boq')" class="toolbar-row">
+        <button v-if="store.canWrite('admin')" class="btn" @click="openFieldConfigModal">字段配置</button>
+        <button class="btn" @click="importTarget = 'boq'">导入清单</button>
+        <button class="btn" @click="importTarget = 'units'">导入{{ settings.unitLabel || '单元' }}</button>
+        <button class="btn btn-primary" @click="importTarget = 'unit_quantities'">导入工程量</button>
+      </div>
+    </div>
 
+    <div class="card">
       <div class="tabs">
         <button class="tab-btn" :class="{ active: activeTab === 'units' }" @click="activeTab = 'units'">
-          {{ settings.unitLabel || '作业单元' }}列表 ({{ units.length }})
+          {{ settings.unitLabel || '作业单元' }} <span class="tab-badge">{{ units.length }}</span>
         </button>
         <button class="tab-btn" :class="{ active: activeTab === 'boq' }" @click="activeTab = 'boq'">
-          清单字典 ({{ boqItems.length }})
+          工程量清单 <span class="tab-badge">{{ boqItems.length }}</span>
         </button>
         <button class="tab-btn" :class="{ active: activeTab === 'baselines' }" @click="activeTab = 'baselines'">
-          {{ settings.sectionLabel || '标段' }}×清单汇总 ({{ baselines.length }})
+          标段基线 <span class="tab-badge">{{ baselines.length }}</span>
         </button>
       </div>
 
       <!-- Tab 1: 作业单元 -->
       <div v-if="activeTab === 'units'" style="display: grid; gap: 12px">
-        <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center">
-          <input v-model="filters.keyword" class="input" style="max-width: 240px" placeholder="编码/名称（支持空格/逗号分隔多编号）" @keyup.enter="loadData" />
-          <button class="btn btn-sm" @click="showBatchModal = true">📋 批量筛选</button>
-          <button v-if="batchTokens.length > 0" class="btn btn-sm btn-danger" @click="clearBatchFilter">
-            清除批量 ({{ batchTokens.length }})
+        <div class="toolbar-row">
+          <input v-model="filters.keyword" class="input" style="width: 240px" placeholder="编码/名称（支持多编号分隔）" @keyup.enter="loadData" />
+          <button class="btn" @click="showBatchModal = true">批量筛选</button>
+          <button v-if="batchTokens.length > 0" class="btn btn-danger" @click="clearBatchFilter">
+            清除 ({{ batchTokens.length }})
           </button>
-          <select v-model="filters.sectionId" class="select" style="max-width: 180px" @change="loadData">
+          <select v-model="filters.sectionId" class="select" style="width: 180px" @change="loadData">
             <option value="">全部{{ settings.sectionLabel || '标段' }}</option>
             <option v-for="s in sections" :key="s.id" :value="s.id">{{ s.code }} {{ s.name }}</option>
           </select>
-          <select v-model="filters.stage" class="select" style="max-width: 150px" @change="loadData">
+          <select v-model="filters.stage" class="select" style="width: 140px" @change="loadData">
             <option value="">全部阶段</option>
             <option v-for="st in settings.stageConfig?.stages || []" :key="st" :value="st">{{ st }}</option>
           </select>
-          <button class="btn btn-sm btn-primary" @click="loadData">查询</button>
-          <button v-if="store.canWrite('boq')" class="btn btn-sm" @click="showNewUnit = true">+ 新增{{ settings.unitLabel || '单元' }}</button>
+          <button class="btn btn-tonal" @click="loadData">查询</button>
+          <button v-if="store.canWrite('boq')" class="btn" @click="showNewUnit = true">新增{{ settings.unitLabel || '单元' }}</button>
         </div>
 
         <div

@@ -8,6 +8,7 @@ import { useRoute } from 'vue-router';
 import { apiRequest } from '../api/client';
 import { useAppStore } from '../stores/app';
 
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
 const route = useRoute();
 const store = useAppStore();
 const projectId = computed(() => String(route.params.projectId));
@@ -42,13 +43,13 @@ async function updateDate(id: string, plannedDate: string) {
 </script>
 
 <template>
-  <div class="card" style="display: grid; gap: 14px">
-    <div class="card-header">
+  <div :class="props.embedded ? '' : 'card'" style="display: grid; gap: 14px">
+    <div class="card-header" style="margin-bottom: 0">
       <div>
         <h3 class="card-title">里程碑考核矩阵</h3>
-        <div style="font-size: 12px; color: var(--muted)">考核刻度由项目设置自动生成，可按实时完工率自动判定达成或延期</div>
+        <div style="font-size: 12px; color: var(--muted); margin-top: 2px">考核刻度由项目设置自动生成，可按实时完工率自动判定达成或延期</div>
       </div>
-      <button v-if="store.canWrite('milestones')" class="btn btn-primary btn-sm" @click="syncAll">🔄 按完成率同步状态</button>
+      <button v-if="store.canWrite('milestones')" class="btn btn-primary btn-sm" @click="syncAll">按完成率同步状态</button>
     </div>
 
     <div class="table-wrap">

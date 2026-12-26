@@ -55,19 +55,62 @@ interface AiStatsPayload {
   }>;
 }
 
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
 const store = useAppStore();
 const activeTab = ref<'models' | 'guardrails' | 'persona' | 'stats'>('models');
 const ai = ref<AiConfigPayload | null>(null);
 const stats = ref<AiStatsPayload | null>(null);
 const testingTarget = ref<string>('');
+const loading = ref(false);
+const loadError = ref('');
+
+function normalizeAiConfig(raw?: Partial<AiConfigPayload> | null): AiConfigPayload {
+  const s = raw || {};
+  return {
+    enabled: Boolean(s.enabled),
+    localFallbackEnabled: s.localFallbackEnabled !== false,
+    providerPreset: s.providerPreset || 'custom',
+    providerName: s.providerName || 'OpenAI 兼容网关',
+    baseUrl: s.baseUrl || '',
+    model: s.model || 'gpt-4o-mini',
+    apiKey: s.apiKey || '',
+    temperature: typeof s.temperature === 'number' ? s.temperature : 0.2,
+    maxTokens: typeof s.maxTokens === 'number' ? s.maxTokens : 4096,
+    timeoutMs: typeof s.timeoutMs === 'number' ? s.timeoutMs : 45000,
+    visionModel: { enabled: false, providerName: '跟随主模型', baseUrl: '', model: '', apiKey: '', ...(s.visionModel || {}) },
+    dashboardModel: { enabled: false, providerName: '跟随主模型', baseUrl: '', model: '', apiKey: '', ...(s.dashboardModel || {}) },
+    guardrails: {
+      maxToolRounds: 4,
+      deadlineMs: 55000,
+      maxHistoryTurns: 8,
+      maxImages: 3,
+      imageMaxEdge: 1280,
+      pdfMaxPages: 5,
+      pdfMaxChars: 6000,
+      idempotentTtlMinutes: 10,
+      blockSensitiveWrites: true,
+      ...(s.guardrails || {}),
+    },
+    assistantName: s.assistantName || '工程项目 AI 助手',
+    replyStyle: s.replyStyle || 'concise',
+    globalSystemPrompt: s.globalSystemPrompt || '',
+  };
+}
 
 async function loadAll() {
-  const [cfgRes, statRes] = await Promise.all([
+  loading.value = true;
+  loadError.value = '';
+  const [cfgRes, statRes] = await Promise.allSettled([
     apiRequest<{ ai: AiConfigPayload }>('/api/v1/system/configs'),
     apiRequest<AiStatsPayload>('/api/v1/system/ai-stats'),
   ]);
-  ai.value = cfgRes.ai;
-  stats.value = statRes;
+  const errs: string[] = [];
+  if (cfgRes.status === 'fulfilled') ai.value = normalizeAiConfig(cfgRes.value?.ai);
+  else errs.push(`模型配置: ${(cfgRes.reason as Error)?.message || '加载失败'}`);
+  if (statRes.status === 'fulfilled') stats.value = statRes.value;
+  else errs.push(`调用监控: ${(statRes.reason as Error)?.message || '加载失败'}`);
+  if (errs.length > 0) loadError.value = errs.join('；');
+  loading.value = false;
 }
 
 onMounted(loadAll);
@@ -119,25 +162,37 @@ async function testModel(target: 'primary' | 'vision' | 'dashboard') {
 </script>
 
 <template>
-  <div class="card" style="display: grid; gap: 16px">
-    <div class="card-header">
+  <div :class="props.embedded ? '' : 'card'" style="display: grid; gap: 16px">
+    <div class="card-header" style="margin-bottom: 0">
       <div>
-        <h3 class="card-title">🤖 Agent 全局配置中心</h3>
-        <div style="font-size: 12px; color: var(--muted)">
-          集中管理全平台大模型路由、多模态识图模型、运行护栏及调用监控；所有 API Key 以 AES-256-GCM 密文存库
+        <h3 class="card-title">AI 与 Agent 引擎配置</h3>
+        <div style="font-size: 12px; color: var(--muted); margin-top: 2px">
+          统一管理大模型路由、多模态识图、运行护栏与调用监控；所有 API Key 采用 AES-256-GCM 加密存库
         </div>
       </div>
-      <button v-if="activeTab !== 'stats'" class="btn btn-primary btn-sm" @click="saveAiConfig">💾 保存全部配置</button>
+      <button v-if="activeTab !== 'stats'" class="btn btn-primary" @click="saveAiConfig">保存全部配置</button>
     </div>
 
-    <div class="tabs">
-      <button class="tab-btn" :class="{ active: activeTab === 'models' }" @click="activeTab = 'models'">1. 供应商与模型路由</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'guardrails' }" @click="activeTab = 'guardrails'">2. 运行护栏与安全红线</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'persona' }" @click="activeTab = 'persona'">3. 全局人格与提示词</button>
-      <button class="tab-btn" :class="{ active: activeTab === 'stats' }" @click="activeTab = 'stats'">4. 调用监控与审计</button>
+    <div class="tabs" style="margin-bottom: 4px">
+      <button class="tab-btn" :class="{ active: activeTab === 'models' }" @click="activeTab = 'models'">模型路由</button>
+      <button class="tab-btn" :class="{ active: activeTab === 'guardrails' }" @click="activeTab = 'guardrails'">运行护栏</button>
+      <button class="tab-btn" :class="{ active: activeTab === 'persona' }" @click="activeTab = 'persona'">全局提示词</button>
+      <button class="tab-btn" :class="{ active: activeTab === 'stats' }" @click="activeTab = 'stats'">调用监控</button>
     </div>
 
-    <template v-if="ai">
+    <div
+      v-if="loadError"
+      style="display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; background: var(--warn-weak); font-size: 12px"
+    >
+      <span>{{ loadError }}</span>
+      <button type="button" class="btn btn-sm" @click="loadAll">重新加载</button>
+    </div>
+
+    <div v-if="activeTab !== 'stats' && !ai" style="text-align: center; padding: 28px; color: var(--muted)">
+      <div>{{ loading ? '正在加载 Agent 引擎配置...' : '未能加载 Agent 配置（仅超级管理员可查看和修改）' }}</div>
+      <button v-if="!loading" type="button" class="btn btn-sm" style="margin-top: 10px" @click="loadAll">重新加载</button>
+    </div>
+    <template v-else-if="ai">
       <!-- Tab 1: 供应商与模型路由 -->
       <div v-if="activeTab === 'models'" style="display: grid; gap: 14px">
         <div class="card" style="background: var(--brand-weak-2); display: flex; flex-wrap: wrap; gap: 18px">
@@ -270,7 +325,11 @@ async function testModel(target: 'primary' | 'vision' | 'dashboard') {
     </template>
 
     <!-- Tab 4: 调用监控与审计 -->
-    <div v-if="activeTab === 'stats' && stats" style="display: grid; gap: 14px">
+    <div v-if="activeTab === 'stats' && !stats" style="text-align: center; padding: 28px; color: var(--muted)">
+      <div>{{ loading ? '正在加载调用监控数据...' : '暂无调用监控数据，请重试加载' }}</div>
+      <button v-if="!loading" type="button" class="btn btn-sm" style="margin-top: 10px" @click="loadAll">刷新流水</button>
+    </div>
+    <div v-else-if="activeTab === 'stats' && stats" style="display: grid; gap: 14px">
       <div class="grid-12">
         <div class="card col-3"><div style="font-size: 12px; color: var(--muted)">总调用次数</div><div class="kpi-value" style="font-size: 24px; font-weight: 700">{{ stats.summary.totalCalls }}</div></div>
         <div class="card col-3"><div style="font-size: 12px; color: var(--muted)">调用成功率</div><div class="kpi-value" style="font-size: 24px; font-weight: 700; color: var(--ok)">{{ stats.summary.successRate }}%</div></div>
