@@ -1,0 +1,20 @@
+# 依赖与构建产物
+node_modules/
+dist/
+*.tsbuildinfo
+
+# 本地环境变量与运行数据
+.env
+.env.local
+data/
+*.db
+*.db-shm
+*.db-wal
+.master.key
+
+# 日志与临时文件
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+coverage/
