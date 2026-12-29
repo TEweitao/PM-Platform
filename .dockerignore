@@ -1,0 +1,17 @@
+.git
+.gitignore
+node_modules
+**/node_modules
+dist
+**/dist
+data
+apps/server/data
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.log
+.DS_Store
+Thumbs.db
+coverage

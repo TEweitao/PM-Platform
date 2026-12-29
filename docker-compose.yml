@@ -32,6 +32,9 @@ services:
       DATABASE_URL: postgres://pmp:${POSTGRES_PASSWORD:-pmp_change_me}@db:5432/pmp
       DATA_DIR: /app/data
       UPLOAD_DIR: /app/data/uploads
+      APP_MASTER_KEY: ${APP_MASTER_KEY:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      ALLOW_PRIVATE_WEBHOOKS: ${ALLOW_PRIVATE_WEBHOOKS:-}
       TZ: Asia/Shanghai
     volumes:
       - ./data:/app/data
