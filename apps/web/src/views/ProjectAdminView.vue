@@ -112,6 +112,7 @@ const syncConnectors = ref<ExternalSyncConnectorRecord[]>([]);
 const syncLogs = ref<ExternalSyncLogRecord[]>([]);
 const weatherTestMsg = ref('');
 const newlyCreatedKey = ref('');
+const newlyCreatedKeyRecord = ref<ApiKeyRecord | null>(null);
 
 const newSync = reactive({
   name: '',
@@ -388,11 +389,80 @@ async function issueApiKey() {
       },
     });
     newlyCreatedKey.value = res.plainKey;
+    newlyCreatedKeyRecord.value = res;
     newApiKey.name = '';
     await loadAll();
-    store.toast('API Key 已颁发，请立即复制保存明文密钥', 'ok');
+    store.toast('API Key 已颁发，请立即复制保存明文密钥或接入文档', 'ok');
   } catch (err) {
     store.toast((err as Error).message, 'err');
+  }
+}
+
+function buildAgentIntegrationDoc(k: ApiKeyRecord, plainKey?: string): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://<your-host>';
+  const keyText = plainKey || '<YOUR_API_KEY>';
+  const isWrite = k.permissionMode === 'write';
+  const scopeText = k.sectionScopes.includes('ALL') ? '全标段' : k.sectionScopes.join(', ');
+  return [
+    `# PM-Platform 外部 Agent API 接入指南（${k.name}）`,
+    '',
+    `- **服务地址 (Base URL)**: \`${origin}\``,
+    `- **API Key**: \`${keyText}\``,
+    `- **认证请求头**: \`X-API-Key: ${keyText}\`（或 \`Authorization: Bearer ${keyText}\`）`,
+    `- **权限模式**: \`${k.permissionMode}\`（${isWrite ? '可读写' : '只读 + 只读分析/导出 POST 白名单'}）`,
+    `- **授权标段范围**: ${scopeText}`,
+    `- **频率限制**: ${k.rateLimitPerMin} 次/分钟`,
+    `- **过期时间**: ${k.expiresAt || '永久有效'}`,
+    '',
+    '## 1. 自描述规范拉取（推荐启动时调用）',
+    '',
+    '```bash',
+    `curl -H "X-API-Key: ${keyText}" "${origin}/api/agent/v1/docs?format=markdown"`,
+    '```',
+    '',
+    '## 2. 常用只读查询与跨表分析接口',
+    '',
+    '- `GET /api/agent/v1/overview` — 项目总览与预警汇总',
+    '- `GET /api/agent/v1/units?limit=50&cursor=` — 作业单元游标分页列表',
+    '- `GET /api/agent/v1/boq?keyword=&limit=100` — 工程量清单字典',
+    '- `POST /api/agent/v1/analytics/units` — 跨表集合统计（支持 `includeAny`/`includeAll`/`exclude`/`only`/`onlyMode`/`groupBy` 与共现项诊断）',
+    '- `POST /api/agent/v1/export/units.csv` — 按条件导出 UTF-8 BOM CSV',
+    '- `GET /api/agent/v1/export/unit-dossier/:code` — 导出单个作业单元电子档案',
+    ...(isWrite
+      ? [
+          '',
+          '## 3. 写入接口（仅限读写密钥）',
+          '- `POST /api/agent/v1/units/progress` — 推进作业单元阶段',
+          '- `POST /api/agent/v1/ledgers/:resourceType` — 新增台账记录',
+        ]
+      : [
+          '',
+          '> 只读密钥调用上述分析/导出 POST 白名单外的所有写/删接口均返回 `403 FORBIDDEN_METHOD`。',
+        ]),
+    '',
+    '## 4. 跨表集合统计调用示例',
+    '',
+    '```bash',
+    `curl -X POST "${origin}/api/agent/v1/analytics/units" \\`,
+    `  -H "X-API-Key: ${keyText}" \\`,
+    '  -H "Content-Type: application/json" \\',
+    '  -d \'{"completedOnly":true,"includeAny":["清单项关键字"],"groupBy":["sectionCode"]}\'',
+    '```',
+  ].join('\n');
+}
+
+async function copyText(text: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    store.toast(`已复制${label}`, 'ok');
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    store.toast(`已复制${label}`, 'ok');
   }
 }
 
@@ -848,10 +918,20 @@ async function addClause() {
         <div class="card col-3" style="background: var(--fill-2)"><div style="font-size:12px;color:var(--muted)">启用中密钥</div><div class="kpi-value" style="font-size:22px;font-weight:700;color:var(--brand)">{{ apiStats.activeKeys }}</div></div>
       </div>
 
-      <div v-if="newlyCreatedKey" class="card" style="background: #ecfdf5; border-color: #6ee7b7; display: grid; gap: 6px">
-        <strong style="color: #065f46">新 API Key 明文仅展示一次，请立即复制保存：</strong>
-        <code style="word-break: break-all; font-size: 13px">{{ newlyCreatedKey }}</code>
-        <div><button class="btn btn-sm" @click="newlyCreatedKey = ''">我已保存，关闭提示</button></div>
+      <div v-if="newlyCreatedKey" class="card" style="background: var(--ok-weak); border-color: var(--ok); display: grid; gap: 8px">
+        <strong style="color: var(--ok)">新 API Key 明文仅展示一次，请立即复制保存：</strong>
+        <code style="word-break: break-all; font-size: 13px; color: var(--text)">{{ newlyCreatedKey }}</code>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px">
+          <button class="btn btn-sm btn-primary" @click="copyText(newlyCreatedKey, ' API Key')">复制密钥</button>
+          <button
+            v-if="newlyCreatedKeyRecord"
+            class="btn btn-sm"
+            @click="copyText(buildAgentIntegrationDoc(newlyCreatedKeyRecord, newlyCreatedKey), ' Agent 接入文档 (Markdown)')"
+          >
+            一键复制 Agent 接入文档 (Markdown)
+          </button>
+          <button class="btn btn-sm" @click="newlyCreatedKey = ''; newlyCreatedKeyRecord = null">我已保存，关闭提示</button>
+        </div>
       </div>
 
       <div class="card" style="background: var(--fill-2); display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end">
@@ -890,6 +970,7 @@ async function addClause() {
               <td class="num">{{ k.rateLimitPerMin }}/分</td>
               <td><span class="tag" :class="k.enabled ? 'tag-ok' : ''">{{ k.enabled ? '启用' : '停用' }}</span></td>
               <td style="display: flex; gap: 6px">
+                <button class="btn btn-sm" @click="copyText(buildAgentIntegrationDoc(k), '接入文档')">复制接入文档</button>
                 <button class="btn btn-sm" @click="toggleApiKey(k)">{{ k.enabled ? '停用' : '启用' }}</button>
                 <button class="btn btn-sm btn-danger" @click="deleteApiKey(k.id)">删</button>
               </td>

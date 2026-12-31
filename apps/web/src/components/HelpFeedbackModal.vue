@@ -100,7 +100,7 @@ async function submitFeedback() {
           <div v-for="sec in manual?.sections || []" :key="sec.chapterId" class="card" style="background: var(--fill-2); padding: 12px; display: grid; gap: 6px">
             <div style="font-weight: 600; font-size: 14px">{{ sec.chapterTitle }} · {{ sec.heading }}</div>
             <div style="font-size: 13px; line-height: 1.6">{{ sec.content }}</div>
-            <div style="font-size: 11px; padding: 4px 8px; border-radius: 4px" :style="sec.hasAccess ? 'background:#ecfdf5;color:#047857' : 'background:#fef3c7;color:#92400e'">
+            <div style="font-size: 11px; padding: 4px 8px; border-radius: 4px" :style="sec.hasAccess ? 'background:var(--ok-weak);color:var(--ok)' : 'background:var(--warn-weak);color:var(--warn)'">
               {{ sec.accessHint }}
             </div>
           </div>

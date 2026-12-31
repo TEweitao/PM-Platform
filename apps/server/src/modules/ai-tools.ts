@@ -21,6 +21,7 @@ import {
   type AiCandidateItem,
   type AiDraftCard,
   type AiDraftKind,
+  type AiExportCard,
   type AiExtractionMeta,
   type AuthUserContext,
   type ProjectAccessContext,
@@ -47,6 +48,12 @@ import {
   resolveMethodParams,
 } from './planning-engine.js';
 import { PlanningDraftSchema } from '@pmp/shared';
+import {
+  analyzeUnitsByBoq,
+  buildCsvWithBom,
+  listBoqCatalog,
+  type OnlyMode,
+} from './unit-analytics.js';
 
 /** 幂等提交缓存（clientRequestId -> 已提交结果与过期时间戳） */
 const COMMIT_IDEMPOTENT_CACHE = new Map<
@@ -103,6 +110,12 @@ export function resolveAvailableCapabilities(
       allowedReads.push(t);
     } else if (t === 'query_construction_plan' && (perms.progress?.read || perms.dashboard?.read)) {
       allowedReads.push(t);
+    } else if (t === 'list_boq_catalog' && perms.boq?.read) {
+      allowedReads.push(t);
+    } else if (t === 'analyze_units_by_boq' && perms.boq?.read && (perms.progress?.read || perms.dashboard?.read)) {
+      allowedReads.push(t);
+    } else if (t === 'export_dataset_csv' && (perms.boq?.read || perms.progress?.read || perms.dashboard?.read)) {
+      allowedReads.push(t);
     }
   }
 
@@ -151,14 +164,16 @@ export function buildOpenAiTools(readTools: AgentReadToolKey[], writableKinds: A
       type: 'function',
       function: {
         name: 'search_units',
-        description: `按编码、名称、区域、阶段或自定义字段检索本项目${unitLabel}（自动按用户标段过滤）`,
+        description: `按编码、名称、区域、阶段、自定义字段或关联清单项名称检索本项目${unitLabel}（自动按用户标段过滤，支持分页与 compact 精简字段）`,
         parameters: {
           type: 'object',
           properties: {
-            keyword: { type: 'string', description: '编码、名称或关键字' },
+            keyword: { type: 'string', description: '编码、名称、区域、扩展字段或关联清单项名称关键字' },
             sectionCode: { type: 'string', description: '标段编码，如 S01' },
             stage: { type: 'string', description: '施工阶段名称' },
-            limit: { type: 'number', description: '最多返回条数，默认 15' },
+            limit: { type: 'number', description: '每页返回条数，默认 30，最大 100' },
+            offset: { type: 'number', description: '分页偏移量，默认 0' },
+            compact: { type: 'boolean', description: '是否仅返回精简核心字段（推荐大列表开启）' },
           },
         },
       },
@@ -170,13 +185,96 @@ export function buildOpenAiTools(readTools: AgentReadToolKey[], writableKinds: A
       type: 'function',
       function: {
         name: 'query_boq',
-        description: `查询工程量清单字典、标段基线完成情况或指定${unitLabel}的清单工程量明细`,
+        description: `查询工程量清单字典、标段基线完成情况或指定${unitLabel}的清单工程量明细（支持分页与精简字段）`,
         parameters: {
           type: 'object',
           properties: {
             unitCode: { type: 'string', description: `指定${unitLabel}编码（可选）` },
             keyword: { type: 'string', description: '清单编码、名称或类别关键字（可选）' },
+            category: { type: 'string', description: '按清单类别筛选（可选）' },
+            limit: { type: 'number', description: '每页返回条数，默认 50，最大 200' },
+            offset: { type: 'number', description: '分页偏移量，默认 0' },
+            compact: { type: 'boolean', description: '精简模式（默认 false）' },
           },
+        },
+      },
+    });
+  }
+
+  if (readTools.includes('list_boq_catalog')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'list_boq_catalog',
+        description: '查询项目全量工程量清单字典（含类别分布统计、去重编码与名称）。在做清单集合筛选统计前建议先调用本工具确认准确清单名称或编码，避免盲猜。',
+        parameters: {
+          type: 'object',
+          properties: {
+            keyword: { type: 'string', description: '名称、编码、规格或类别关键词（可选）' },
+            category: { type: 'string', description: '清单类别（可选）' },
+            limit: { type: 'number', description: '默认 100，最大 500' },
+            offset: { type: 'number', description: '分页偏移量，默认 0' },
+          },
+        },
+      },
+    });
+  }
+
+  if (readTools.includes('analyze_units_by_boq')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'analyze_units_by_boq',
+        description: `跨表联合统计${unitLabel}进度与工程量清单明细。支持按标段、阶段/完工状态过滤，支持清单集合条件 includeAny/includeAll/exclude/only（三种 onlyMode 口径：strict=严格全部仅含、same_category=仅在目标清单所属类别内判断、ignore_auxiliary=忽略辅材分类），自动返回三口径对比与共现项诊断，并支持多维 groupBy 汇总。`,
+        parameters: {
+          type: 'object',
+          properties: {
+            sectionCodes: { type: 'array', items: { type: 'string' }, description: '限定标段编码列表' },
+            stages: { type: 'array', items: { type: 'string' }, description: '限定施工阶段列表' },
+            completedOnly: { type: 'boolean', description: '仅统计已完工阶段' },
+            region: { type: 'string', description: '区域关键词' },
+            keyword: { type: 'string', description: '匹配单元字段或关联清单项名称' },
+            includeAny: { type: 'array', items: { type: 'string' }, description: '至少包含其中任一清单项' },
+            includeAll: { type: 'array', items: { type: 'string' }, description: '必须同时包含全部清单项' },
+            exclude: { type: 'array', items: { type: 'string' }, description: '排除包含任意这些清单项的单元' },
+            only: { type: 'array', items: { type: 'string' }, description: '仅含这些清单项（默认配合 onlyMode 与诊断分析）' },
+            onlyMode: { type: 'string', enum: ['strict', 'same_category', 'ignore_auxiliary'], description: 'only 判定口径' },
+            auxiliaryCategories: { type: 'array', items: { type: 'string' }, description: '自定义忽略的辅材类别名称' },
+            groupBy: { type: 'array', items: { type: 'string' }, description: '分组维度，如 ["sectionCode", "currentStage"]，支持 extra:<key>' },
+            includeRows: { type: 'boolean', description: '是否同时返回样本明细行' },
+            limit: { type: 'number', description: '样本明细返回上限（默认 30，最大 200）' },
+            offset: { type: 'number', description: '样本明细偏移量' },
+            compact: { type: 'boolean', description: '明细使用精简列' },
+          },
+        },
+      },
+    });
+  }
+
+  if (readTools.includes('export_dataset_csv')) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'export_dataset_csv',
+        description: '生成带 UTF-8 BOM 的可下载 CSV 文件卡片并旁路透传给前端（不占用 LLM 上下文）。当用户要求“导出/下载表格或清单明细”时调用。',
+        parameters: {
+          type: 'object',
+          properties: {
+            source: { type: 'string', enum: ['unit_boq_analysis', 'units', 'boq', 'ledger'], description: '导出数据源类型' },
+            fileName: { type: 'string', description: '建议文件名（不含路径）' },
+            keyword: { type: 'string' },
+            sectionCodes: { type: 'array', items: { type: 'string' } },
+            stages: { type: 'array', items: { type: 'string' } },
+            completedOnly: { type: 'boolean' },
+            includeAny: { type: 'array', items: { type: 'string' } },
+            includeAll: { type: 'array', items: { type: 'string' } },
+            exclude: { type: 'array', items: { type: 'string' } },
+            only: { type: 'array', items: { type: 'string' } },
+            onlyMode: { type: 'string', enum: ['strict', 'same_category', 'ignore_auxiliary'] },
+            resourceType: { type: 'string', description: '当 source=ledger 时指定台账类型' },
+            limit: { type: 'number', description: '最大导出行数，默认 2000，上限 5000' },
+          },
+          required: ['source'],
         },
       },
     });
@@ -580,6 +678,7 @@ export interface ToolExecOutput {
   resultForLlm: Record<string, unknown>;
   draft?: AiDraftCard;
   candidates?: AiCandidateItem[];
+  exportCard?: AiExportCard;
   label: string;
   summary: string;
 }
@@ -600,35 +699,84 @@ export async function executeToolCall(
     const kw = String(args.keyword || '').trim().toLowerCase();
     const secCode = String(args.sectionCode || '').trim().toLowerCase();
     const stage = String(args.stage || '').trim();
-    const limit = Math.min(Math.max(Number(args.limit) || 15, 1), 30);
+    const limit = Math.min(Math.max(Number(args.limit) || 30, 1), 100);
+    const offset = Math.max(Number(args.offset) || 0, 0);
+    const compact = Boolean(args.compact);
 
-    const rows = await ctx.db.query<Record<string, unknown>>(
-      `SELECT u.id, u.code, u.name, u.section_id, u.region, u.current_stage, u.estimated_amount, u.extra_fields_json,
-              s.code AS section_code
-       FROM work_units u LEFT JOIN sections s ON s.id = u.section_id
-       WHERE u.project_id = ? ORDER BY u.code ASC`,
-      [projectId],
-    );
+    const [rows, boqQtyRows] = await Promise.all([
+      ctx.db.query<Record<string, unknown>>(
+        `SELECT u.id, u.code, u.name, u.section_id, u.region, u.current_stage, u.estimated_amount, u.extra_fields_json,
+                s.code AS section_code
+         FROM work_units u LEFT JOIN sections s ON s.id = u.section_id
+         WHERE u.project_id = ? ORDER BY u.code ASC`,
+        [projectId],
+      ),
+      kw
+        ? ctx.db.query<{ work_unit_id: string; boq_name: string; boq_code: string; boq_category: string }>(
+            `SELECT q.work_unit_id, b.name AS boq_name, b.code AS boq_code, b.category AS boq_category
+             FROM unit_boq_quantities q INNER JOIN boq_items b ON b.id = q.boq_item_id
+             WHERE q.project_id = ? AND q.quantity > 0`,
+            [projectId],
+          )
+        : Promise.resolve([]),
+    ]);
+
+    const boqHitUnitIds = new Set<string>();
+    const boqMatchNames = new Map<string, string[]>();
+    if (kw) {
+      for (const bq of boqQtyRows) {
+        if (`${bq.boq_code} ${bq.boq_name} ${bq.boq_category}`.toLowerCase().includes(kw)) {
+          boqHitUnitIds.add(bq.work_unit_id);
+          const arr = boqMatchNames.get(bq.work_unit_id) || [];
+          if (arr.length < 5 && !arr.includes(bq.boq_name)) arr.push(bq.boq_name);
+          boqMatchNames.set(bq.work_unit_id, arr);
+        }
+      }
+    }
+
     const filtered = rows
       .filter((r) => ctx.rbac.isSectionAllowed(access, r.section_id ? String(r.section_id) : null))
       .filter((r) => !secCode || String(r.section_code || '').toLowerCase() === secCode)
       .filter((r) => !stage || String(r.current_stage) === stage)
-      .filter((r) => !kw || `${r.code} ${r.name} ${r.region} ${r.extra_fields_json}`.toLowerCase().includes(kw));
+      .filter(
+        (r) =>
+          !kw ||
+          `${r.code} ${r.name} ${r.region} ${r.extra_fields_json}`.toLowerCase().includes(kw) ||
+          boqHitUnitIds.has(String(r.id)),
+      );
+
+    const sliced = filtered.slice(offset, offset + limit);
+    const hasMore = offset + sliced.length < filtered.length;
 
     return {
       label: '检索作业单元',
-      summary: `命中 ${filtered.length} 条记录`,
+      summary: `命中 ${filtered.length} 条，返回 ${sliced.length} 条`,
       resultForLlm: {
         totalMatched: filtered.length,
-        items: filtered.slice(0, limit).map((r) => ({
-          code: r.code,
-          name: r.name,
-          sectionCode: r.section_code || '',
-          region: r.region || '',
-          stage: r.current_stage,
-          estimatedAmount: r.estimated_amount,
-          extra: JSON.parse(String(r.extra_fields_json || '{}')),
-        })),
+        offset,
+        returned: sliced.length,
+        hasMore,
+        nextOffset: hasMore ? offset + sliced.length : null,
+        items: sliced.map((r) =>
+          compact
+            ? {
+                code: r.code,
+                name: r.name,
+                sectionCode: r.section_code || '',
+                stage: r.current_stage,
+                ...(kw && boqMatchNames.has(String(r.id)) ? { matchedBoq: boqMatchNames.get(String(r.id)) } : {}),
+              }
+            : {
+                code: r.code,
+                name: r.name,
+                sectionCode: r.section_code || '',
+                region: r.region || '',
+                stage: r.current_stage,
+                estimatedAmount: r.estimated_amount,
+                extra: JSON.parse(String(r.extra_fields_json || '{}')),
+                ...(kw && boqMatchNames.has(String(r.id)) ? { matchedBoq: boqMatchNames.get(String(r.id)) } : {}),
+              },
+        ),
       },
     };
   }
@@ -636,6 +784,10 @@ export async function executeToolCall(
   if (toolName === 'query_boq') {
     const unitCode = String(args.unitCode || '').trim();
     const kw = String(args.keyword || '').trim().toLowerCase();
+    const category = String(args.category || '').trim().toLowerCase();
+    const limit = Math.min(Math.max(Number(args.limit) || 50, 1), 200);
+    const offset = Math.max(Number(args.offset) || 0, 0);
+    const compact = Boolean(args.compact);
     if (unitCode) {
       const unit = await ctx.db.queryOne<{ id: string; code: string; name: string; section_id: string | null }>(
         'SELECT id, code, name, section_id FROM work_units WHERE project_id = ? AND code = ?',
@@ -651,30 +803,229 @@ export async function executeToolCall(
          WHERE q.project_id = ? AND q.work_unit_id = ?`,
         [projectId, unit.id],
       );
+      const filteredItems = items.filter((it) => {
+        if (category && !String(it.category || '').toLowerCase().includes(category)) return false;
+        if (kw && !`${it.code} ${it.name} ${it.category}`.toLowerCase().includes(kw)) return false;
+        return true;
+      });
+      const sliced = filteredItems.slice(offset, offset + limit);
+      const hasMore = offset + sliced.length < filteredItems.length;
       return {
         label: '查询单元工程量',
-        summary: `${unit.code} 共 ${items.length} 项清单`,
-        resultForLlm: { unit, items },
+        summary: `${unit.code} 共 ${filteredItems.length} 项清单`,
+        resultForLlm: {
+          unit,
+          total: filteredItems.length,
+          offset,
+          hasMore,
+          nextOffset: hasMore ? offset + sliced.length : null,
+          items: compact
+            ? sliced.map((it) => ({ code: it.code, name: it.name, category: it.category, quantity: it.quantity }))
+            : sliced,
+        },
       };
     }
 
-    const boqs = await ctx.db.query<Record<string, unknown>>(
-      'SELECT code, category, name, spec, unit, unit_price FROM boq_items WHERE project_id = ? ORDER BY sort_no ASC',
-      [projectId],
-    );
-    const matched = kw
-      ? boqs.filter((b) => `${b.code} ${b.name} ${b.category}`.toLowerCase().includes(kw))
-      : boqs;
+    const catalog = await listBoqCatalog(ctx, projectId, {
+      keyword: kw,
+      category,
+      limit,
+      offset,
+    });
     return {
       label: '查询工程量清单',
-      summary: `返回 ${matched.length} 项清单`,
-      resultForLlm: { total: matched.length, items: matched.slice(0, 25) },
+      summary: `命中 ${catalog.total} 项，返回 ${catalog.returned} 项`,
+      resultForLlm: compact
+        ? {
+            ...catalog,
+            items: catalog.items.map((it) => ({ code: it.code, name: it.name, category: it.category })),
+          }
+        : (catalog as unknown as Record<string, unknown>),
+    };
+  }
+
+  if (toolName === 'list_boq_catalog') {
+    const catalog = await listBoqCatalog(ctx, projectId, {
+      keyword: String(args.keyword || ''),
+      category: String(args.category || ''),
+      limit: Number(args.limit) || 100,
+      offset: Number(args.offset) || 0,
+    });
+    return {
+      label: '查询清单字典',
+      summary: `共 ${catalog.totalCatalogCount} 项，命中 ${catalog.total} 项`,
+      resultForLlm: catalog as unknown as Record<string, unknown>,
+    };
+  }
+
+  if (toolName === 'analyze_units_by_boq') {
+    const result = await analyzeUnitsByBoq(ctx, projectId, access, settings, {
+      sectionCodes: Array.isArray(args.sectionCodes) ? args.sectionCodes.map(String) : undefined,
+      stages: Array.isArray(args.stages) ? args.stages.map(String) : undefined,
+      completedOnly: Boolean(args.completedOnly),
+      region: args.region ? String(args.region) : undefined,
+      keyword: args.keyword ? String(args.keyword) : undefined,
+      includeAny: Array.isArray(args.includeAny) ? args.includeAny.map(String) : undefined,
+      includeAll: Array.isArray(args.includeAll) ? args.includeAll.map(String) : undefined,
+      exclude: Array.isArray(args.exclude) ? args.exclude.map(String) : undefined,
+      only: Array.isArray(args.only) ? args.only.map(String) : undefined,
+      onlyMode: args.onlyMode as OnlyMode | undefined,
+      auxiliaryCategories: Array.isArray(args.auxiliaryCategories) ? args.auxiliaryCategories.map(String) : undefined,
+      groupBy: Array.isArray(args.groupBy) ? args.groupBy.map(String) : undefined,
+      includeRows: Boolean(args.includeRows),
+      limit: Math.min(Math.max(Number(args.limit) || 30, 1), 200),
+      offset: Math.max(Number(args.offset) || 0, 0),
+      compact: Boolean(args.compact),
+    });
+    return {
+      label: '跨表集合统计分析',
+      summary: `匹配 ${result.matchedUnitCount} 个，分 ${result.groups.length} 组`,
+      resultForLlm: result as unknown as Record<string, unknown>,
+    };
+  }
+
+  if (toolName === 'export_dataset_csv') {
+    const source = String(args.source || 'unit_boq_analysis');
+    const maxRows = Math.min(Math.max(Number(args.limit) || 2000, 1), 5000);
+    let columns: Array<{ key: string; label: string }> = [];
+    let rows: Array<Record<string, unknown>> = [];
+    let defaultName = 'export.csv';
+
+    if (source === 'unit_boq_analysis') {
+      const res = await analyzeUnitsByBoq(ctx, projectId, access, settings, {
+        sectionCodes: Array.isArray(args.sectionCodes) ? args.sectionCodes.map(String) : undefined,
+        stages: Array.isArray(args.stages) ? args.stages.map(String) : undefined,
+        completedOnly: Boolean(args.completedOnly),
+        keyword: args.keyword ? String(args.keyword) : undefined,
+        includeAny: Array.isArray(args.includeAny) ? args.includeAny.map(String) : undefined,
+        includeAll: Array.isArray(args.includeAll) ? args.includeAll.map(String) : undefined,
+        exclude: Array.isArray(args.exclude) ? args.exclude.map(String) : undefined,
+        only: Array.isArray(args.only) ? args.only.map(String) : undefined,
+        onlyMode: args.onlyMode as OnlyMode | undefined,
+        includeRows: true,
+        limit: maxRows,
+      });
+      columns = res.rowColumns;
+      rows = res.rows;
+      defaultName = `unit_boq_export_${todayDate()}.csv`;
+    } else if (source === 'units') {
+      const kw = String(args.keyword || '').trim().toLowerCase();
+      const raw = await ctx.db.query<Record<string, unknown>>(
+        `SELECT u.code, u.name, u.section_id, u.region, u.current_stage, u.estimated_amount, u.is_settled, s.code AS section_code
+         FROM work_units u LEFT JOIN sections s ON s.id = u.section_id
+         WHERE u.project_id = ? ORDER BY s.code ASC, u.code ASC`,
+        [projectId],
+      );
+      rows = raw
+        .filter((r) => ctx.rbac.isSectionAllowed(access, r.section_id ? String(r.section_id) : null))
+        .filter((r) => !kw || `${r.code} ${r.name} ${r.region} ${r.section_code}`.toLowerCase().includes(kw))
+        .slice(0, maxRows)
+        .map((r) => ({
+          code: r.code,
+          name: r.name,
+          sectionCode: r.section_code || '',
+          region: r.region || '',
+          currentStage: r.current_stage || '',
+          estimatedAmount: toSafeNumber(r.estimated_amount),
+          isSettled: Number(r.is_settled || 0) === 1 ? '已结算' : '未结算',
+        }));
+      columns = [
+        { key: 'code', label: '编码' },
+        { key: 'name', label: '名称' },
+        { key: 'sectionCode', label: '标段' },
+        { key: 'region', label: '区域' },
+        { key: 'currentStage', label: '当前阶段' },
+        { key: 'estimatedAmount', label: '估算造价(元)' },
+        { key: 'isSettled', label: '是否结算' },
+      ];
+      defaultName = `units_export_${todayDate()}.csv`;
+    } else if (source === 'boq') {
+      const cat = await listBoqCatalog(ctx, projectId, {
+        keyword: String(args.keyword || ''),
+        limit: Math.min(maxRows, 500),
+      });
+      rows = cat.items;
+      columns = [
+        { key: 'code', label: '清单编码' },
+        { key: 'category', label: '类别' },
+        { key: 'name', label: '名称' },
+        { key: 'spec', label: '规格型号' },
+        { key: 'unit', label: '单位' },
+        { key: 'unitPrice', label: '单价(元)' },
+      ];
+      defaultName = `boq_catalog_${todayDate()}.csv`;
+    } else if (source === 'ledger') {
+      const rType = String(args.resourceType || '').trim();
+      const kw = String(args.keyword || '').trim().toLowerCase();
+      const raw = await ctx.db.query<Record<string, unknown>>(
+        `SELECT l.resource_type, l.title, l.record_no, l.status, l.record_date, l.due_date, l.amount, l.section_id, s.code AS section_code
+         FROM ledger_records l LEFT JOIN sections s ON s.id = l.section_id
+         WHERE l.project_id = ? ${rType ? 'AND l.resource_type = ?' : ''}
+         ORDER BY l.created_at DESC`,
+        rType ? [projectId, rType] : [projectId],
+      );
+      rows = raw
+        .filter((r) => !r.section_id || ctx.rbac.isSectionAllowed(access, String(r.section_id)))
+        .filter((r) => !kw || `${r.title} ${r.record_no} ${r.status}`.toLowerCase().includes(kw))
+        .slice(0, maxRows)
+        .map((r) => ({
+          resourceType: r.resource_type,
+          sectionCode: r.section_code || '',
+          title: r.title,
+          recordNo: r.record_no || '',
+          status: r.status || '',
+          recordDate: r.record_date || '',
+          dueDate: r.due_date || '',
+          amount: toSafeNumber(r.amount),
+        }));
+      columns = [
+        { key: 'resourceType', label: '台账类别' },
+        { key: 'sectionCode', label: '标段' },
+        { key: 'title', label: '标题' },
+        { key: 'recordNo', label: '编号' },
+        { key: 'status', label: '状态' },
+        { key: 'recordDate', label: '登记日期' },
+        { key: 'dueDate', label: '到期日期' },
+        { key: 'amount', label: '金额(元)' },
+      ];
+      defaultName = `ledger_${rType || 'all'}_${todayDate()}.csv`;
+    }
+
+    const rawFileName = String(args.fileName || defaultName).trim().replace(/[\\/:*?"<>|]/g, '_') || defaultName;
+    const fileName = rawFileName.toLowerCase().endsWith('.csv') ? rawFileName : `${rawFileName}.csv`;
+    const csvContent = buildCsvWithBom(columns, rows);
+    const byteSize = Buffer.byteLength(csvContent, 'utf8');
+    const exportId = `exp_${crypto.randomBytes(6).toString('hex')}`;
+    const exportCard: AiExportCard = {
+      exportId,
+      fileName,
+      mimeType: 'text/csv;charset=utf-8',
+      rowCount: rows.length,
+      columns: columns.map((c) => c.label),
+      byteSize,
+      csvContent,
+      summary: `共 ${rows.length} 行 × ${columns.length} 列（UTF-8 BOM）`,
+    };
+
+    return {
+      label: '生成 CSV 导出卡片',
+      summary: `${fileName}（${rows.length} 行）`,
+      exportCard,
+      resultForLlm: {
+        exportCreated: true,
+        exportId,
+        fileName,
+        rowCount: rows.length,
+        columns: exportCard.columns,
+        byteSize,
+        note: '完整 CSV 文件已通过旁路透传给前端渲染可下载卡片，请直接告知用户点击下方卡片下载即可。',
+      },
     };
   }
 
   if (toolName === 'query_progress_and_alerts') {
     const [sections, units, baselines, alerts] = await Promise.all([
-      ctx.db.query<Record<string, unknown>>('SELECT id, code, name, section_type, contract_amount FROM sections WHERE project_id = ?', [projectId]),
+      ctx.db.query<Record<string, unknown>>('SELECT id, code, name, section_type, contract_amount FROM sections WHERE project_id = ? ORDER BY code ASC', [projectId]),
       ctx.db.query<Record<string, unknown>>('SELECT id, section_id, current_stage FROM work_units WHERE project_id = ?', [projectId]),
       ctx.db.query<Record<string, unknown>>('SELECT section_id, unit_price, completed_qty FROM boq_section_baselines WHERE project_id = ?', [projectId]),
       collectProjectAlerts(ctx.db, projectId, access.sectionScopes),
@@ -688,6 +1039,28 @@ export async function executeToolCall(
         .filter((b) => ctx.rbac.isSectionAllowed(access, String(b.section_id)))
         .reduce((a, b) => a + toSafeNumber(b.completed_qty) * toSafeNumber(b.unit_price), 0),
     );
+    const sectionStats = visSecs.map((s) => {
+      const sid = String(s.id);
+      const sUnits = visUnits.filter((u) => String(u.section_id || '') === sid);
+      const sDone = sUnits.filter((u) => isUnitCompleted(String(u.current_stage), completedStages)).length;
+      const sOut = round2(
+        baselines
+          .filter((b) => String(b.section_id || '') === sid)
+          .reduce((a, b) => a + toSafeNumber(b.completed_qty) * toSafeNumber(b.unit_price), 0),
+      );
+      const sContract = round2(toSafeNumber(s.contract_amount));
+      return {
+        code: String(s.code || ''),
+        name: String(s.name || ''),
+        sectionType: String(s.section_type || ''),
+        unitTotal: sUnits.length,
+        completedUnits: sDone,
+        completionRatePercent: calcRatePercent(sDone, sUnits.length),
+        contractAmount: sContract,
+        accumulatedOutputValue: sOut,
+        contractProgressPercent: calcRatePercent(sOut, sContract),
+      };
+    });
     return {
       label: '查询项目进度与预警',
       summary: `完工 ${doneUnits}/${visUnits.length}，预警 ${alerts.length} 项`,
@@ -698,6 +1071,7 @@ export async function executeToolCall(
         totalContractAmount: totalContract,
         accumulatedOutputValue: totalOutput,
         contractProgressPercent: calcRatePercent(totalOutput, totalContract),
+        sections: sectionStats,
         alerts: alerts.slice(0, 15),
       },
     };
@@ -706,6 +1080,9 @@ export async function executeToolCall(
   if (toolName === 'query_ledger') {
     const rType = String(args.resourceType || '').trim();
     const kw = String(args.keyword || '').trim().toLowerCase();
+    const limit = Math.min(Math.max(Number(args.limit) || 30, 1), 100);
+    const offset = Math.max(Number(args.offset) || 0, 0);
+    const compact = Boolean(args.compact);
     const rows = await ctx.db.query<Record<string, unknown>>(
       `SELECT l.resource_type, l.title, l.record_no, l.status, l.record_date, l.due_date, l.amount, l.section_id, s.code AS section_code
        FROM ledger_records l LEFT JOIN sections s ON s.id = l.section_id
@@ -716,10 +1093,21 @@ export async function executeToolCall(
     const filtered = rows
       .filter((r) => !r.section_id || ctx.rbac.isSectionAllowed(access, String(r.section_id)))
       .filter((r) => !kw || `${r.title} ${r.record_no} ${r.status}`.toLowerCase().includes(kw));
+    const sliced = filtered.slice(offset, offset + limit);
+    const hasMore = offset + sliced.length < filtered.length;
     return {
       label: '查询登记台账',
-      summary: `命中 ${filtered.length} 条台账`,
-      resultForLlm: { total: filtered.length, items: filtered.slice(0, 20) },
+      summary: `命中 ${filtered.length} 条台账，返回 ${sliced.length} 条`,
+      resultForLlm: {
+        total: filtered.length,
+        offset,
+        returned: sliced.length,
+        hasMore,
+        nextOffset: hasMore ? offset + sliced.length : null,
+        items: compact
+          ? sliced.map((r) => ({ resourceType: r.resource_type, title: r.title, status: r.status, dueDate: r.due_date }))
+          : sliced,
+      },
     };
   }
 

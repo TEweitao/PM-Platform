@@ -1,5 +1,13 @@
 # PM-Platform 开发与知识演进日志 (Append-Only)
 
+## [2026-12-31] feat | 发布 v0.7.0（AI 护栏加固、跨表分析导出、外部 API 自描述与深色主题）
+- 新增 `apps/server/src/modules/unit-analytics.ts`（`serializeToolOutput` 安全 JSON 预算裁剪、`buildCsvWithBom`、`listBoqCatalog`、`analyzeUnitsByBoq` 三口径与共现诊断）。
+- AI 助手升级至 15 只读 + 11 草稿工具（新增 `list_boq_catalog`/`analyze_units_by_boq`/`export_dataset_csv`），支持旁路 CSV 导出与归档；加固 `maxToolRounds` 兜底总结与裸 `<tool_call>` 清洗。
+- 外部 Agent API 新增 `READONLY_POST_ALLOWLIST`（`POST /analytics/units`、`POST /export/units.csv`）及 `GET /api/agent/v1/docs`；前端新增一键复制接入文档。
+- 修复 `AiChatDrawer.vue` 多会话竞态/重复 history/跨项目 ID 串台与 `POST /ai/sessions` 归属校验；Markdown 表格新增 TSV 复制工具条。
+- 落地全站深色主题 `html[data-theme="dark"]`（含 `color-scheme: dark;`）并清理 SVG 环形图、草稿卡及弹窗硬编码色值。
+- 完成隔离实例 `http://127.0.0.1:3011` 浏览器端到端可视化验收（0 console/page error，0 HTTP ≥400，全流程 PASS）；新增永久工作区规则 `.agents/rules/release-and-versioning.md` 固化 5 步发版与仓库说明更新标准，并同步更新 `CONTRIBUTING.md`、`docs/external-integrations.md`。
+
 ## [2026-12-27] fix | 发布 v0.6.1（全站浏览器可视化验收 7 项响应式/预警/视觉修复）
 - 通过隔离实例 `http://127.0.0.1:3010/` 完成端到端浏览器可视化验收与复测（全程 0 console/page error）。
 - 修复窄列 `<select>` 折行压字、高 DPI（~946px）顶栏溢出裁切「退出」、FAB 遮挡保存按钮、宽表格撑破卡片裁切操作按钮；补齐 `notify.ts` 9 类台账中文映射并区分 `工程量里程碑`/`单元里程碑` 去重；优化规划配置卡片与顶部下拉框 `auto-fit` 排版、横道图「今日」角标上下分层，并清理 15 个业务视图残留彩色 Emoji。

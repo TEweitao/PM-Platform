@@ -146,6 +146,13 @@ withDefaults(defineProps<{ name: string; size?: number }>(), { size: 18 });
     <template v-else-if="name === 'download'">
       <path d="M12 4v11M7.5 11l4.5 4.5L16.5 11M4 19h16" />
     </template>
+    <template v-else-if="name === 'sun'">
+      <circle cx="12" cy="12" r="4.5" />
+      <path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+    </template>
+    <template v-else-if="name === 'moon'">
+      <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z" />
+    </template>
     <template v-else>
       <circle cx="12" cy="12" r="4" />
     </template>

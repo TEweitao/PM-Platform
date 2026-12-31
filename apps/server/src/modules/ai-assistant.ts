@@ -13,6 +13,7 @@ import {
   type AiCandidateItem,
   type AiDraftCard,
   type AiDraftKind,
+  type AiExportCard,
   type AiToolTraceItem,
   type ProjectSettings,
 } from '@pmp/shared';
@@ -26,6 +27,88 @@ import {
   executeToolCall,
   resolveAvailableCapabilities,
 } from './ai-tools.js';
+import { serializeToolOutput } from './unit-analytics.js';
+
+const LEAKED_TOOL_TAG_PATTERNS: RegExp[] = [
+  /<tool_calls?\b[^>]*>[\s\S]*?<\/tool_calls?>/gi,
+  /<function_calls?\b[^>]*>[\s\S]*?<\/function_calls?>/gi,
+  /<\|tool_call_begin\|>[\s\S]*?<\|tool_call_end\|>/gi,
+  /<\|tool_calls_section_begin\|>[\s\S]*?<\|tool_calls_section_end\|>/gi,
+  /<\/?(?:tool_calls?|function_calls?)(?::[^>\s]*)?[^>]*>/gi,
+  /<\|tool_call(?:s_section)?_(?:begin|end)\|>/gi,
+];
+
+/**
+ * 检测并剥离上游网关未解析的原始 <tool_call> / <tool_calls:...> / <function_calls> 等协议标记
+ */
+export function detectAndCleanLeakedToolTags(raw: string): { cleaned: string; hadLeak: boolean } {
+  const input = String(raw || '');
+  let cleaned = input;
+  let hadLeak = false;
+  for (const re of LEAKED_TOOL_TAG_PATTERNS) {
+    re.lastIndex = 0;
+    if (re.test(cleaned)) {
+      hadLeak = true;
+      re.lastIndex = 0;
+      cleaned = cleaned.replace(re, '');
+    }
+  }
+  if (hadLeak) {
+    cleaned = cleaned.replace(/\n{3,}/g, '\n\n').trim();
+  }
+  return { cleaned, hadLeak };
+}
+
+/** 清洗待持久化的历史消息：剥离残留 base64 图片，并对超大 CSV 导出内容归档防止撑爆存储 */
+function sanitizeMessagesForPersistence(rawMessages: unknown[]): unknown[] {
+  const list = Array.isArray(rawMessages) ? rawMessages.slice(-40) : [];
+  const MAX_SINGLE_CSV_CHARS = 24000;
+  const MAX_TOTAL_BYTES = 200000;
+
+  const cleaned = list.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const msg = { ...(item as Record<string, unknown>) };
+    if (Array.isArray(msg.attachments)) {
+      msg.attachments = msg.attachments.map((att) => {
+        if (!att || typeof att !== 'object') return att;
+        const a = { ...(att as Record<string, unknown>) };
+        delete a.imageBase64;
+        return a;
+      });
+    }
+    if (Array.isArray(msg.exports)) {
+      msg.exports = msg.exports.map((exp) => {
+        if (!exp || typeof exp !== 'object') return exp;
+        const e = { ...(exp as Record<string, unknown>) };
+        if (typeof e.csvContent === 'string' && e.csvContent.length > MAX_SINGLE_CSV_CHARS) {
+          delete e.csvContent;
+          e.archived = true;
+          e.summary = `${String(e.summary || '')}（文件较大已自动归档元数据，如需再次下载请重新发起导出）`.trim();
+        }
+        return e;
+      });
+    }
+    return msg;
+  });
+
+  if (JSON.stringify(cleaned).length > MAX_TOTAL_BYTES) {
+    for (const item of cleaned) {
+      if (!item || typeof item !== 'object') continue;
+      const msg = item as Record<string, unknown>;
+      if (!Array.isArray(msg.exports)) continue;
+      for (const exp of msg.exports) {
+        if (!exp || typeof exp !== 'object') continue;
+        const e = exp as Record<string, unknown>;
+        if (typeof e.csvContent === 'string') {
+          delete e.csvContent;
+          e.archived = true;
+          e.summary = `${String(e.summary || '')}（会话总体积超限，已归档导出内容）`.trim();
+        }
+      }
+    }
+  }
+  return cleaned;
+}
 
 interface ChatAttachmentInput {
   id?: string;
@@ -655,9 +738,30 @@ export function registerAiAssistantRoutes(app: FastifyInstance, ctx: AppContext)
       .filter(Boolean)
       .join('\n\n');
 
-    const historyMsgs = (Array.isArray(b.history) ? b.history : [])
-      .slice(-(aiCfg.guardrails?.maxHistoryTurns || 8))
-      .map((h) => ({ role: h.role, content: String(h.content || '').slice(0, 800) }));
+    const maxHistTurns = Math.min(Math.max(aiCfg.guardrails?.maxHistoryTurns || 14, 2), 30);
+    const maxHistMsgChars = Math.min(Math.max(aiCfg.guardrails?.maxHistoryMsgChars || 3600, 800), 12000);
+    const maxHistTotalChars = 24000;
+    const rawHistory = (Array.isArray(b.history) ? b.history : []).filter(
+      (h) => h && (h.role === 'user' || h.role === 'assistant'),
+    );
+    // 兼容旧前端：若末尾 history 与当前 user message 完全重复，则剔除避免重复喂入模型
+    if (
+      rawHistory.length > 0 &&
+      rawHistory[rawHistory.length - 1].role === 'user' &&
+      String(rawHistory[rawHistory.length - 1].content || '').trim() === message
+    ) {
+      rawHistory.pop();
+    }
+    const trimmedHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+    let histCharSum = 0;
+    for (let i = rawHistory.length - 1; i >= 0 && trimmedHistory.length < maxHistTurns; i -= 1) {
+      const h = rawHistory[i];
+      const content = String(h.content || '').slice(0, maxHistMsgChars);
+      if (histCharSum + content.length > maxHistTotalChars && trimmedHistory.length >= 2) break;
+      trimmedHistory.unshift({ role: h.role, content });
+      histCharSum += content.length;
+    }
+    const historyMsgs = trimmedHistory;
 
     const userContent: unknown =
       imageAtts.length > 0 && agentCfg.attachmentRecognitionEnabled
@@ -677,12 +781,34 @@ export function registerAiAssistantRoutes(app: FastifyInstance, ctx: AppContext)
     ];
 
     const openAiTools = buildOpenAiTools(readTools, writableKinds, settings);
-    const maxRounds = Math.min(Math.max(aiCfg.guardrails?.maxToolRounds || 4, 1), 8);
+    const maxRounds = Math.min(Math.max(aiCfg.guardrails?.maxToolRounds || 8, 1), 12);
+    const toolOutputMaxChars = Math.min(Math.max(aiCfg.guardrails?.toolOutputMaxChars || 16000, 2000), 60000);
     const drafts: AiDraftCard[] = [];
+    const exports: AiExportCard[] = [];
     let candidates: AiCandidateItem[] = [];
     const toolTrace: AiToolTraceItem[] = [];
     let finalReply = '';
     let downgradedFromVision = false;
+
+    const callNoToolsFinalSummary = async (instruction: string): Promise<string> => {
+      const summaryMessages = [...llmMessages, { role: 'user', content: instruction }];
+      const sumRes = await fetch(`${targetBaseUrl.replace(/\/$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${targetApiKey}` },
+        body: JSON.stringify({
+          model: targetModel,
+          temperature: aiCfg.temperature ?? 0.2,
+          max_tokens: aiCfg.maxTokens ?? 4096,
+          messages: summaryMessages,
+        }),
+        signal: AbortSignal.timeout(Math.min(aiCfg.guardrails?.deadlineMs || 55000, 45000)),
+      });
+      if (!sumRes.ok) return '';
+      const sumJson = (await sumRes.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      return String(sumJson.choices?.[0]?.message?.content || '');
+    };
 
     try {
       for (let round = 0; round < maxRounds; round += 1) {
@@ -724,7 +850,16 @@ export function registerAiAssistantRoutes(app: FastifyInstance, ctx: AppContext)
 
         const toolCalls = msg.tool_calls || [];
         if (toolCalls.length === 0) {
-          finalReply = msg.content || '已完成处理。';
+          const check = detectAndCleanLeakedToolTags(msg.content || '');
+          if (check.hadLeak && check.cleaned.length < 8) {
+            const retried = await callNoToolsFinalSummary(
+              '请勿输出任何 <tool_call>、<tool_calls> 或 XML 协议标签，请直接用中文基于已有工具结果向用户给出完整、清晰的总结回答。',
+            );
+            const retriedClean = detectAndCleanLeakedToolTags(retried).cleaned;
+            finalReply = retriedClean || check.cleaned || '已完成数据处理，但模型输出格式异常，请稍后重试或简化提问。';
+          } else {
+            finalReply = check.cleaned || '已完成处理。';
+          }
           break;
         }
 
@@ -747,13 +882,27 @@ export function registerAiAssistantRoutes(app: FastifyInstance, ctx: AppContext)
             attachmentCtx,
           );
           if (exec.draft) drafts.push(exec.draft);
+          if (exec.exportCard) exports.push(exec.exportCard);
           if (exec.candidates) candidates = exec.candidates;
           toolTrace.push({ tool: tc.function.name, label: exec.label, ok: true, summary: exec.summary });
           llmMessages.push({
             role: 'tool',
             tool_call_id: tc.id,
-            content: JSON.stringify(exec.resultForLlm),
+            content: serializeToolOutput(exec.resultForLlm, toolOutputMaxChars),
           });
+        }
+      }
+
+      // 达到工具调用轮次上限仍未给出最终答复时，强制执行一次无 tools 兜底总结
+      if (!finalReply) {
+        const rawFallback = await callNoToolsFinalSummary(
+          `已达工具调用上限（${maxRounds} 轮），严禁再调用任何工具或输出 <tool_call> / <tool_calls> 等任何协议标记。请仅依据上述已获取的工具结果，用简洁清晰的中文直接向用户汇总结论与数据。`,
+        );
+        finalReply = detectAndCleanLeakedToolTags(rawFallback).cleaned;
+        if (!finalReply) {
+          finalReply = toolTrace.length
+            ? `已执行 ${toolTrace.length} 次工具查询，但已达单轮调用上限未能生成完整总结。已完成步骤：${toolTrace.map((t) => `${t.label}（${t.summary}）`).join('、')}。请缩小问题范围或补充具体条件后追问。`
+            : '已达单轮处理上限，请稍后重试或简化提问。';
         }
       }
 
@@ -772,7 +921,7 @@ export function registerAiAssistantRoutes(app: FastifyInstance, ctx: AppContext)
         ok: true,
       });
 
-      return { ok: true, data: { reply: finalReply, drafts, candidates, toolTrace, mode: 'llm', model: targetModel } };
+      return { ok: true, data: { reply: finalReply, drafts, exports, candidates, toolTrace, mode: 'llm', model: targetModel } };
     } catch (err) {
       await recordAiCallLog(ctx, {
         projectId,
@@ -880,7 +1029,16 @@ export function registerAiAssistantRoutes(app: FastifyInstance, ctx: AppContext)
       messages?: unknown[];
       drafts?: unknown[];
     };
-    const id = b.id || crypto.randomUUID();
+    let id = b.id || crypto.randomUUID();
+    // 防止跨项目/跨用户 session ID 冲突覆写他人或旧项目会话
+    const existing = await ctx.db.queryOne<{ project_id: string; user_id: string }>(
+      'SELECT project_id, user_id FROM ai_sessions WHERE id = ?',
+      [id],
+    );
+    if (existing && (existing.project_id !== projectId || existing.user_id !== auth.user.id)) {
+      id = crypto.randomUUID();
+    }
+    const safeMessages = sanitizeMessagesForPersistence(b.messages || []);
     const now = nowTimestamp();
     await ctx.db.run(
       `INSERT INTO ai_sessions (id, project_id, user_id, title, messages_json, drafts_json, created_at, updated_at)
@@ -895,7 +1053,7 @@ export function registerAiAssistantRoutes(app: FastifyInstance, ctx: AppContext)
         projectId,
         auth.user.id,
         (b.title || '新对话').slice(0, 60),
-        JSON.stringify((b.messages || []).slice(-30)),
+        JSON.stringify(safeMessages),
         JSON.stringify((b.drafts || []).slice(0, 10)),
         now,
         now,

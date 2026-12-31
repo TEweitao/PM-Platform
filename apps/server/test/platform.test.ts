@@ -12,6 +12,9 @@ import * as XLSX from 'xlsx';
 import { buildApp } from '../src/app.js';
 import { resetMasterKeyCache } from '../src/core/crypto.js';
 import { checkExternalUrlSafety, resetRateLimiter } from '../src/core/ai-guard.js';
+import { detectAndCleanLeakedToolTags } from '../src/modules/ai-assistant.js';
+import { executeToolCall } from '../src/modules/ai-tools.js';
+import { serializeToolOutput } from '../src/modules/unit-analytics.js';
 
 describe('PM-Platform 核心闭环集成测试', () => {
   let tmpDir: string;
@@ -2323,5 +2326,230 @@ describe('PM-Platform 核心闭环集成测试', () => {
     for (const c of counts) {
       expect(Number(c?.cnt || 0)).toBeGreaterThanOrEqual(1);
     }
+  });
+
+  it('33. 工具输出安全序列化（绝不截断非法 JSON）与裸 <tool_call> 协议标签清洗', () => {
+    const bigItems = Array.from({ length: 200 }, (_, i) => ({
+      code: `U-${String(i + 1).padStart(3, '0')}`,
+      name: `测试作业单元名称第${i + 1}号-${'说明文本'.repeat(10)}`,
+      extra: { note: '冗余扩展字段'.repeat(20) },
+    }));
+    const out = serializeToolOutput({ total: 200, items: bigItems }, 3000);
+    expect(out.length).toBeLessThanOrEqual(3000);
+    const parsed = JSON.parse(out) as { total: number; items: unknown[]; _meta?: { truncated: boolean } };
+    expect(parsed.total).toBe(200);
+    expect(parsed.items.length).toBeGreaterThanOrEqual(1);
+    expect(parsed.items.length).toBeLessThan(200);
+    expect(parsed._meta?.truncated).toBe(true);
+
+    const leaked1 = detectAndCleanLeakedToolTags('已查询完成。\n<tool_calls:0><tool_call>{"name":"x"}</tool_call></tool_calls>');
+    expect(leaked1.hadLeak).toBe(true);
+    expect(leaked1.cleaned).toBe('已查询完成。');
+
+    const leaked2 = detectAndCleanLeakedToolTags('<|tool_call_begin|>foo<|tool_call_end|>');
+    expect(leaked2.hadLeak).toBe(true);
+    expect(leaked2.cleaned).toBe('');
+
+    const clean = detectAndCleanLeakedToolTags('正常中文回复内容。');
+    expect(clean.hadLeak).toBe(false);
+    expect(clean.cleaned).toBe('正常中文回复内容。');
+  });
+
+  it('34. 跨表集合统计（三口径+共现诊断）、旁路 CSV 导出与会话大文件归档/防串台', async () => {
+    const secA = 'sec_v070_a';
+    const secB = 'sec_v070_b';
+    const pId = `proj_v070_${Date.now()}`;
+    const now = new Date().toISOString();
+    await appCtx.ctx.db.run(
+      `INSERT INTO projects (id, code, name, settings_json, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [pId, 'V070-TEST', '跨表测试工程', JSON.stringify({ unitLabel: '作业单元', stageConfig: { stages: ['未开工', '已完工'], completedStages: ['已完工'] } }), 'admin', now, now],
+    );
+    await appCtx.ctx.db.run(
+      `INSERT INTO sections (id, project_id, code, name, section_type, contract_amount, created_at) VALUES (?, ?, 'S01', '一标', '施工', 100000, ?), (?, ?, 'S02', '二标', '施工', 100000, ?)`,
+      [secA, pId, now, secB, pId, now],
+    );
+    const boqA = 'boq_v070_a';
+    const boqB = 'boq_v070_b';
+    const boqC = 'boq_v070_c';
+    const boqAux = 'boq_v070_aux';
+    await appCtx.ctx.db.run(
+      `INSERT INTO boq_items (id, project_id, code, category, name, spec, unit, unit_price, sort_no, created_at) VALUES
+        (?, ?, 'B01', '主设备', '核心模块A', '规格1', '套', 1000, 1, ?),
+        (?, ?, 'B02', '主设备', '核心模块B', '规格2', '套', 2000, 2, ?),
+        (?, ?, 'B03', '配套设备', '配套组件C', '规格3', '套', 500, 3, ?),
+        (?, ?, 'B04', '辅材', '安装辅材', '通用', '批', 100, 4, ?)`,
+      [boqA, pId, now, boqB, pId, now, boqC, pId, now, boqAux, pId, now],
+    );
+    const u1 = 'u_v070_1';
+    const u2 = 'u_v070_2';
+    const u3 = 'u_v070_3';
+    const u4 = 'u_v070_4';
+    await appCtx.ctx.db.run(
+      `INSERT INTO work_units (id, project_id, section_id, code, name, region, current_stage, estimated_amount, is_settled, created_at, updated_at) VALUES
+        (?, ?, ?, 'U01', '单元1', '东区', '已完工', 1000, 0, ?, ?),
+        (?, ?, ?, 'U02', '单元2', '东区', '已完工', 2000, 0, ?, ?),
+        (?, ?, ?, 'U03', '单元3', '西区', '已完工', 3000, 0, ?, ?),
+        (?, ?, ?, 'U04', '单元4', '西区', '未开工', 4000, 0, ?, ?)`,
+      [u1, pId, secA, now, now, u2, pId, secA, now, now, u3, pId, secB, now, now, u4, pId, secB, now, now],
+    );
+    await appCtx.ctx.db.run(
+      `INSERT INTO unit_boq_quantities (id, project_id, work_unit_id, boq_item_id, quantity, unit_price, amount) VALUES
+        ('q1', ?, ?, ?, 1, 1000, 1000),
+        ('q2', ?, ?, ?, 1, 2000, 2000), ('q3', ?, ?, ?, 1, 100, 100),
+        ('q4', ?, ?, ?, 1, 1000, 1000), ('q5', ?, ?, ?, 1, 500, 500),
+        ('q6', ?, ?, ?, 1, 1000, 1000)`,
+      [pId, u1, boqA, pId, u2, boqB, pId, u2, boqAux, pId, u3, boqA, pId, u3, boqC, pId, u4, boqA],
+    );
+
+    const allAccess = {
+      projectId: pId,
+      roleCode: 'owner_admin' as const,
+      sectionScopes: ['ALL'],
+      permissions: {
+        dashboard: { read: true, write: true },
+        boq: { read: true, write: true },
+        progress: { read: true, write: true },
+        ledger: { read: true, write: true },
+        milestones: { read: true, write: true },
+        settlement: { read: true, write: true },
+        notice: { read: true, write: true },
+        admin: { read: true, write: true },
+      },
+    };
+    const settings = { unitLabel: '作业单元', stageConfig: { stages: ['未开工', '已完工'], completedStages: ['已完工'] } } as never;
+
+    // 1) 清单字典查询
+    const catOut = await executeToolCall(appCtx.ctx, pId, allAccess, settings, 'list_boq_catalog', {}, { fromAttachment: false, sourceNames: [], attachmentIds: [] });
+    expect((catOut.resultForLlm as { total: number }).total).toBe(4);
+
+    // 2) search_units 可通过关键词查到清单项名称
+    const searchOut = await executeToolCall(appCtx.ctx, pId, allAccess, settings, 'search_units', { keyword: '核心模块B' }, { fromAttachment: false, sourceNames: [], attachmentIds: [] });
+    expect((searchOut.resultForLlm as { totalMatched: number }).totalMatched).toBe(1);
+
+    // 3) only 三口径与共现诊断（已完工单元中：u1 仅 A，u2 为 B+辅材，u3 为 A+配套组件C）
+    const anaOut = await executeToolCall(
+      appCtx.ctx,
+      pId,
+      allAccess,
+      settings,
+      'analyze_units_by_boq',
+      { completedOnly: true, only: ['核心模块A', '核心模块B'], onlyMode: 'strict', groupBy: ['sectionCode'] },
+      { fromAttachment: false, sourceNames: [], attachmentIds: [] },
+    );
+    const ana = anaOut.resultForLlm as {
+      matchedUnitCount: number;
+      onlyDiagnostics: { strictCount: number; sameCategoryCount: number; ignoreAuxiliaryCount: number; coOccurringItems: Array<{ code: string }> };
+    };
+    expect(ana.matchedUnitCount).toBe(1);
+    expect(ana.onlyDiagnostics.strictCount).toBe(1);
+    expect(ana.onlyDiagnostics.ignoreAuxiliaryCount).toBe(2);
+    expect(ana.onlyDiagnostics.sameCategoryCount).toBe(3);
+    expect(ana.onlyDiagnostics.coOccurringItems.some((c) => c.code === 'B04')).toBe(true);
+
+    // 4) 对话内旁路 CSV 导出：LLM 仅拿轻量元数据，exportCard 含 UTF-8 BOM
+    const expOut = await executeToolCall(
+      appCtx.ctx,
+      pId,
+      allAccess,
+      settings,
+      'export_dataset_csv',
+      { source: 'unit_boq_analysis', completedOnly: true, includeAny: ['核心模块A', '核心模块B'] },
+      { fromAttachment: false, sourceNames: [], attachmentIds: [] },
+    );
+    expect((expOut.resultForLlm as { csvContent?: string }).csvContent).toBeUndefined();
+    expect((expOut.resultForLlm as { rowCount: number }).rowCount).toBe(3);
+    expect(expOut.exportCard?.csvContent?.startsWith('\uFEFF')).toBe(true);
+
+    // 5) 会话持久化对超大 CSV 自动归档，并防止跨项目 ID 覆写
+    const saveA = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/ai/sessions`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        id: 'shared_sess_id_test',
+        title: '项目A大CSV会话',
+        messages: [
+          {
+            id: 'm1',
+            role: 'assistant',
+            content: '已导出',
+            exports: [{ exportId: 'e1', fileName: 'big.csv', mimeType: 'text/csv', rowCount: 500, columns: ['A'], byteSize: 30000, csvContent: 'x'.repeat(30000) }],
+          },
+        ],
+      },
+    });
+    expect(saveA.statusCode).toBe(200);
+    const listA = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectAId}/ai/sessions`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const savedSess = (listA.json().data as Array<{ id: string; messages: Array<{ exports?: Array<{ archived?: boolean; csvContent?: string }> }> }>).find((s) => s.id === 'shared_sess_id_test');
+    expect(savedSess?.messages[0].exports?.[0].archived).toBe(true);
+    expect(savedSess?.messages[0].exports?.[0].csvContent).toBeUndefined();
+
+    // 在项目B提交相同 session id 时应自动换新 UUID，不得覆盖项目A
+    const saveB = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectBId}/ai/sessions`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { id: 'shared_sess_id_test', title: '项目B会话', messages: [] },
+    });
+    expect(saveB.statusCode).toBe(200);
+    expect(saveB.json().data.id).not.toBe('shared_sess_id_test');
+
+    // 6) 外部 Agent API 只读 Key：白名单只读 POST 与 /docs 自描述规范均 200，写接口保持 403
+    const createKeyRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/api-keys`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { name: 'v070只读分析Key', permissionMode: 'read', sectionScopes: ['ALL'], rateLimitPerMin: 120 },
+    });
+    expect(createKeyRes.statusCode).toBe(200);
+    const roKey = createKeyRes.json().data.plainKey as string;
+
+    const docsJson = await appCtx.app.inject({
+      method: 'GET',
+      url: '/api/agent/v1/docs',
+      headers: { 'x-api-key': roKey },
+    });
+    expect(docsJson.statusCode).toBe(200);
+    expect(docsJson.json().data.readonlyPostAllowlist).toContain('/api/agent/v1/analytics/units');
+    expect(docsJson.json().data.endpoints.some((e: { path: string }) => e.path === '/api/agent/v1/units/progress')).toBe(false);
+
+    const docsMd = await appCtx.app.inject({
+      method: 'GET',
+      url: '/api/agent/v1/docs?format=markdown',
+      headers: { 'x-api-key': roKey },
+    });
+    expect(docsMd.statusCode).toBe(200);
+    expect(docsMd.body).toContain('Agent API 接入规范');
+
+    const postAnalytics = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/agent/v1/analytics/units',
+      headers: { 'x-api-key': roKey },
+      payload: { groupBy: ['sectionCode'] },
+    });
+    expect(postAnalytics.statusCode).toBe(200);
+    expect(postAnalytics.json().data.groupBy).toEqual(['sectionCode']);
+
+    const postCsv = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/agent/v1/export/units.csv',
+      headers: { 'x-api-key': roKey },
+      payload: { limit: 10 },
+    });
+    expect(postCsv.statusCode).toBe(200);
+    expect(postCsv.headers['content-type']).toContain('text/csv');
+    expect(postCsv.body.startsWith('\uFEFF')).toBe(true);
+
+    const blockedWrite = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/agent/v1/units/progress',
+      headers: { 'x-api-key': roKey },
+      payload: { unitCode: 'ANY', targetStage: '已完工' },
+    });
+    expect(blockedWrite.statusCode).toBe(403);
   });
 });

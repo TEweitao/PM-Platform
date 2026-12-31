@@ -18,6 +18,7 @@ import { inspectPromptSecurity } from '../core/ai-guard.js';
 import { dispatchExternalNotify, formatAlertsMarkdown, summarizeProjectAlerts } from '../core/notify.js';
 import { buildDailyBriefPreview } from './daily-schedule.js';
 import { executeSyncConnector } from './external-sync.js';
+import { detectAndCleanLeakedToolTags } from './ai-assistant.js';
 
 const VALID_TYPES = new Set<ScheduledTaskType>(['due_reminder', 'daily_brief', 'daily_chase', 'agent_prompt', 'external_sync']);
 const VALID_KINDS = new Set<ScheduledTaskKind>(['daily', 'workdays', 'weekly', 'monthly', 'once']);
@@ -169,7 +170,8 @@ export async function executeScheduledTask(
           });
           if (res.ok) {
             const j = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-            outputPreview = j.choices?.[0]?.message?.content?.trim() || brief.markdownText;
+            const cleaned = detectAndCleanLeakedToolTags(j.choices?.[0]?.message?.content || '').cleaned;
+            outputPreview = cleaned || brief.markdownText;
             summary = '已完成无头只读 AI 巡检汇报';
           } else {
             outputPreview = brief.markdownText;

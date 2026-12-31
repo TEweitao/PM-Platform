@@ -80,9 +80,11 @@ function normalizeAiConfig(raw?: Partial<AiConfigPayload> | null): AiConfigPaylo
     visionModel: { enabled: false, providerName: '跟随主模型', baseUrl: '', model: '', apiKey: '', ...(s.visionModel || {}) },
     dashboardModel: { enabled: false, providerName: '跟随主模型', baseUrl: '', model: '', apiKey: '', ...(s.dashboardModel || {}) },
     guardrails: {
-      maxToolRounds: 4,
+      maxToolRounds: 8,
       deadlineMs: 55000,
-      maxHistoryTurns: 8,
+      maxHistoryTurns: 14,
+      maxHistoryMsgChars: 3600,
+      toolOutputMaxChars: 16000,
       maxImages: 3,
       imageMaxEdge: 1280,
       pdfMaxPages: 5,
@@ -284,13 +286,15 @@ async function testModel(target: 'primary' | 'vision' | 'dashboard') {
       <!-- Tab 2: 运行护栏 -->
       <div v-else-if="activeTab === 'guardrails'" style="display: grid; gap: 14px">
         <div class="grid-12" style="gap: 12px">
-          <div class="col-4"><label class="field-label">单轮最大 Tool 调用轮次 (1~8)</label><input v-model.number="ai.guardrails.maxToolRounds" type="number" min="1" max="8" class="input" /></div>
+          <div class="col-4"><label class="field-label">单轮最大 Tool 调用轮次 (1~12)</label><input v-model.number="ai.guardrails.maxToolRounds" type="number" min="1" max="12" class="input" /></div>
           <div class="col-4"><label class="field-label">单次对话硬超时 (ms)</label><input v-model.number="ai.guardrails.deadlineMs" type="number" class="input" /></div>
-          <div class="col-4"><label class="field-label">保留上下文历史轮数</label><input v-model.number="ai.guardrails.maxHistoryTurns" type="number" min="2" max="20" class="input" /></div>
-          <div class="col-3"><label class="field-label">单次最多附带图片数</label><input v-model.number="ai.guardrails.maxImages" type="number" min="1" max="5" class="input" /></div>
-          <div class="col-3"><label class="field-label">图片端侧压缩长边 (px)</label><input v-model.number="ai.guardrails.imageMaxEdge" type="number" class="input" /></div>
-          <div class="col-3"><label class="field-label">PDF 提取最大页数</label><input v-model.number="ai.guardrails.pdfMaxPages" type="number" class="input" /></div>
-          <div class="col-3"><label class="field-label">确认提交幂等防重窗口 (分钟)</label><input v-model.number="ai.guardrails.idempotentTtlMinutes" type="number" class="input" /></div>
+          <div class="col-4"><label class="field-label">保留上下文历史轮数 (2~30)</label><input v-model.number="ai.guardrails.maxHistoryTurns" type="number" min="2" max="30" class="input" /></div>
+          <div class="col-4"><label class="field-label">单条历史消息字符上限</label><input v-model.number="ai.guardrails.maxHistoryMsgChars" type="number" min="800" max="12000" class="input" /></div>
+          <div class="col-4"><label class="field-label">工具返回序列化字符预算</label><input v-model.number="ai.guardrails.toolOutputMaxChars" type="number" min="2000" max="60000" class="input" /></div>
+          <div class="col-4"><label class="field-label">确认提交幂等防重窗口 (分钟)</label><input v-model.number="ai.guardrails.idempotentTtlMinutes" type="number" class="input" /></div>
+          <div class="col-4"><label class="field-label">单次最多附带图片数</label><input v-model.number="ai.guardrails.maxImages" type="number" min="1" max="5" class="input" /></div>
+          <div class="col-4"><label class="field-label">图片端侧压缩长边 (px)</label><input v-model.number="ai.guardrails.imageMaxEdge" type="number" class="input" /></div>
+          <div class="col-4"><label class="field-label">PDF 提取最大页数</label><input v-model.number="ai.guardrails.pdfMaxPages" type="number" class="input" /></div>
         </div>
 
         <div class="card" style="background: var(--warn-weak); border-color: var(--warn)">

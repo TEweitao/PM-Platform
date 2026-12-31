@@ -45,6 +45,19 @@ export const useAppStore = defineStore('app', () => {
   const currentAccess = ref<ProjectAccessContext | null>(null);
   const externalApps = ref<ExternalAppItem[]>([]);
   const toasts = ref<Array<{ id: number; msg: string; type: 'info' | 'ok' | 'warn' | 'err' }>>([]);
+  const theme = ref<'light' | 'dark'>(localStorage.getItem('pmp_theme') === 'dark' ? 'dark' : 'light');
+
+  function applyTheme(next: 'light' | 'dark') {
+    theme.value = next;
+    localStorage.setItem('pmp_theme', next);
+    document.documentElement.setAttribute('data-theme', next);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', next === 'dark' ? '#17181c' : '#165DFF');
+  }
+
+  function toggleTheme() {
+    applyTheme(theme.value === 'dark' ? 'light' : 'dark');
+  }
 
   function toast(msg: string, type: 'info' | 'ok' | 'warn' | 'err' = 'info') {
     const id = Date.now() + Math.random();
@@ -115,6 +128,9 @@ export const useAppStore = defineStore('app', () => {
     currentAccess,
     externalApps,
     toasts,
+    theme,
+    applyTheme,
+    toggleTheme,
     toast,
     loadPublicConfig,
     restoreSession,

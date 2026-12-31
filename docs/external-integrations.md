@@ -21,3 +21,20 @@
    - 按项目独立配置项目专属提示词补充、是否启用查数/两段式登记/附件识图能力，以及悬浮窗预设快捷提问芯片。
 3. **零密钥安全降级**
    - 未接入外部大模型网关或请求超时时，看板自动切换内置规则引擎生成默认视图，AI 助手也会保留基础本地统计查数响应，确保平台在完全离线内网环境仍可用。
+4. **工具编排护栏、跨表统计与旁路导出（v0.7.0）**
+   - 内置 AI 助手提供 **15 只读 + 11 草稿工具**，新增 `list_boq_catalog`（清单字典查询）、`analyze_units_by_boq`（跨表集合统计，支持 `includeAny`/`includeAll`/`exclude`/`only` 三口径与共现项诊断）及 `export_dataset_csv`（UTF-8 BOM CSV 旁路透传给前端卡片、仅传轻量元数据给 LLM、云端会话自动归档大文件）。
+   - 工具循环达上限强制触发无 `tools` 兜底总结，并对输出执行 `<tool_call>`/`<tool_calls:...>` 裸协议标签检测清洗；工具返回统一经过 `serializeToolOutput` 预算裁剪（保证合法 JSON）。
+
+## 三、开放外部 Agent API（`/api/agent/v1/*`）
+
+1. **多租户 API Key 治理与一键接入文档**
+   - 项目管理员在「项目设置 → 开放 API」按项目颁发独立密钥（仅存 `SHA-256` 哈希，明文仅创建时展示一次），支持配置 `read`/`write` 权限模式、标段范围 `sectionScopes`、每分钟限流与有效期。
+   - 颁发成功后提示卡及密钥表格操作列均提供 **「一键复制 Agent 接入文档 (Markdown)」**，文档内容按当前 Key 实际权限范围动态生成。
+2. **认证方式与自描述接口规范**
+   - 所有 `/api/agent/v1/*` 接口支持请求头 `X-API-Key: <API_KEY>` 或 `Authorization: Bearer <API_KEY>`。
+   - **`GET /api/agent/v1/docs`**（支持 `?format=markdown|json` 或 `Accept: text/markdown`）：外部 Agent 可凭密钥自拉取当前密钥权限边界、授权标段、施工阶段枚举、自定义扩展字段字典与可用端点清单。
+3. **只读 API Key 的分析/导出 POST 白名单**
+   - 平台维持严格只读熔断原则：只读 Key 仅放行 `GET`/`HEAD` 及精确白名单 **`READONLY_POST_ALLOWLIST`** 中的纯只读分析/导出 POST 端点，其余任何写入/删除请求一律返回 `403 FORBIDDEN_METHOD`：
+     - `POST /api/agent/v1/analytics/units`：传入 JSON 筛选条件（`sectionCodes`、`stages`、`completedOnly`、`includeAny`/`includeAll`/`exclude`/`only`、`onlyMode`: `strict | same_category | ignore_auxiliary`、`groupBy`）执行跨表联合统计与共现诊断；
+     - `POST /api/agent/v1/export/units.csv`：按分析条件导出带 UTF-8 BOM 的 CSV（默认返回 `text/csv; charset=utf-8`，追加 `?format=json` 返回 JSON 包装）。
+   - `GET /api/agent/v1/boq` 支持可选 `?keyword=&category=&limit=&offset=` 过滤与分页（无参数时保持返回数组兼容旧调用方）。

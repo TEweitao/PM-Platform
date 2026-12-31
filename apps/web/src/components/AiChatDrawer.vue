@@ -12,6 +12,7 @@ import type {
   AiCandidateItem,
   AiChatMessage,
   AiDraftCard,
+  AiExportCard,
   AiGuardrailsConfig,
   AiSessionRecord,
   ProjectAgentConfig,
@@ -66,6 +67,10 @@ const pendingAttachments = ref<PendingAttachment[]>([]);
 const sending = ref(false);
 const committingId = ref('');
 
+/** 会话切换与项目加载单调序号：防止异步回调把新建空白会话覆写回旧会话或串台 */
+let sessionSwitchSeq = 0;
+let projectLoadSeq = 0;
+
 const pendingDraftCount = computed(() => drafts.value.filter((d) => d.status !== 'committed').length);
 
 watch(
@@ -97,29 +102,41 @@ function restoreLocalSnapshot() {
   try {
     const raw = localStorage.getItem(localCacheKey.value);
     if (!raw) {
+      activeSessionId.value = crypto.randomUUID();
       messages.value = [];
       drafts.value = [];
       return;
     }
     const parsed = JSON.parse(raw) as { activeSessionId?: string; messages?: AiChatMessage[]; drafts?: AiDraftCard[] };
-    if (parsed.activeSessionId) activeSessionId.value = parsed.activeSessionId;
+    activeSessionId.value = parsed.activeSessionId || crypto.randomUUID();
     messages.value = Array.isArray(parsed.messages) ? parsed.messages : [];
     drafts.value = Array.isArray(parsed.drafts) ? parsed.drafts : [];
   } catch {
+    activeSessionId.value = crypto.randomUUID();
     messages.value = [];
     drafts.value = [];
   }
 }
 
-async function loadStatusAndSessions() {
+async function loadStatusAndSessions(fromProjectChange = false) {
   if (!props.projectId) return;
-  restoreLocalSnapshot();
-  const [stRes, sesRes] = await Promise.all([
-    apiRequest<AiStatusData>(`/api/v1/projects/${props.projectId}/ai/status`),
-    apiRequest<AiSessionRecord[]>(`/api/v1/projects/${props.projectId}/ai/sessions`),
-  ]);
-  status.value = stRes;
-  sessions.value = sesRes;
+  const targetProjectId = props.projectId;
+  const myLoadSeq = ++projectLoadSeq;
+  if (fromProjectChange) {
+    sessionSwitchSeq += 1;
+    restoreLocalSnapshot();
+  }
+  try {
+    const [stRes, sesRes] = await Promise.all([
+      apiRequest<AiStatusData>(`/api/v1/projects/${targetProjectId}/ai/status`),
+      apiRequest<AiSessionRecord[]>(`/api/v1/projects/${targetProjectId}/ai/sessions`),
+    ]);
+    if (targetProjectId !== props.projectId || myLoadSeq !== projectLoadSeq) return;
+    status.value = stRes;
+    sessions.value = sesRes;
+  } catch {
+    // 忽略瞬时网络错误，保留当前内存会话状态
+  }
 }
 
 const bodyRef = ref<HTMLElement | null>(null);
@@ -132,59 +149,71 @@ async function scrollToBottom(): Promise<void> {
   }
 }
 
-onMounted(loadStatusAndSessions);
-watch(() => props.projectId, loadStatusAndSessions);
+onMounted(() => loadStatusAndSessions(true));
+watch(() => props.projectId, () => loadStatusAndSessions(true));
 watch(
   () => props.open,
   async (val) => {
     if (val) {
-      await loadStatusAndSessions();
+      await loadStatusAndSessions(false);
       await scrollToBottom();
     }
   },
 );
 
-async function syncCurrentSession() {
-  if (!messages.value.length) return;
-  saveLocalSnapshot();
-  const firstUserMsg = messages.value.find((m) => m.role === 'user')?.content || '会话记录';
+async function syncCurrentSession(
+  targetSessionId = activeSessionId.value,
+  targetSeq = sessionSwitchSeq,
+  targetProjectId = props.projectId,
+) {
+  if (!messages.value.length && targetSeq === sessionSwitchSeq) return;
+  if (targetSeq === sessionSwitchSeq && targetProjectId === props.projectId) {
+    saveLocalSnapshot();
+  }
+  const snapshotMsgs = targetSeq === sessionSwitchSeq ? messages.value : [];
+  if (!snapshotMsgs.length) return;
+  const firstUserMsg = snapshotMsgs.find((m) => m.role === 'user')?.content || '会话记录';
   try {
-    await apiRequest(`/api/v1/projects/${props.projectId}/ai/sessions`, {
+    await apiRequest(`/api/v1/projects/${targetProjectId}/ai/sessions`, {
       method: 'POST',
       body: {
-        id: activeSessionId.value,
+        id: targetSessionId,
         title: firstUserMsg.slice(0, 30),
-        messages: messages.value,
+        messages: snapshotMsgs,
         drafts: drafts.value,
       },
     });
-    sessions.value = await apiRequest<AiSessionRecord[]>(`/api/v1/projects/${props.projectId}/ai/sessions`);
+    const refreshed = await apiRequest<AiSessionRecord[]>(`/api/v1/projects/${targetProjectId}/ai/sessions`);
+    if (targetProjectId === props.projectId) {
+      sessions.value = refreshed;
+    }
   } catch {
     // 离线容错
   }
 }
 
 function startNewSession() {
+  sessionSwitchSeq += 1;
   activeSessionId.value = crypto.randomUUID();
   messages.value = [];
+  drafts.value = [];
   showHistory.value = false;
   saveLocalSnapshot();
 }
 
 function switchSession(s: AiSessionRecord) {
+  sessionSwitchSeq += 1;
   activeSessionId.value = s.id;
   messages.value = clonePlain(s.messages);
-  // 保留当前未提交本地草稿，不误删
-  const existingIds = new Set(drafts.value.map((d) => d.draftId));
-  for (const d of s.drafts || []) {
-    if (!existingIds.has(d.draftId)) drafts.value.push(d);
-  }
+  drafts.value = clonePlain(s.drafts || []);
   showHistory.value = false;
   saveLocalSnapshot();
 }
 
 async function deleteSession(id: string) {
-  await apiRequest(`/api/v1/projects/${props.projectId}/ai/sessions/${id}`, { method: 'DELETE' });
+  const targetProjectId = props.projectId;
+  await apiRequest(`/api/v1/projects/${targetProjectId}/ai/sessions/${id}`, { method: 'DELETE' });
+  if (targetProjectId !== props.projectId) return;
   sessions.value = sessions.value.filter((s) => s.id !== id);
   if (activeSessionId.value === id) startNewSession();
 }
@@ -243,6 +272,12 @@ async function sendMessage(overrideText?: string) {
   if (!msgText && pendingAttachments.value.length === 0) return;
   if (sending.value) return;
 
+  // 在 push 当前 userMsg 之前截取历史，防止当前问题被重复送入模型
+  const historySnapshot = messages.value.slice(-20).map((m) => ({ role: m.role, content: m.content }));
+  const mySeq = sessionSwitchSeq;
+  const mySessionId = activeSessionId.value;
+  const myProjectId = props.projectId;
+
   const userMsg: AiChatMessage = {
     id: crypto.randomUUID(),
     role: 'user',
@@ -261,18 +296,24 @@ async function sendMessage(overrideText?: string) {
     const res = await apiRequest<{
       reply: string;
       drafts: AiDraftCard[];
+      exports?: AiExportCard[];
       candidates: AiCandidateItem[];
       toolTrace: AiChatMessage['toolTrace'];
       mode: string;
-    }>(`/api/v1/projects/${props.projectId}/ai/chat`, {
+    }>(`/api/v1/projects/${myProjectId}/ai/chat`, {
       method: 'POST',
       body: {
         message: msgText,
-        history: messages.value.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+        history: historySnapshot,
         drafts: drafts.value.filter((d) => d.status !== 'committed'),
         attachments: attsToSend,
       },
     });
+
+    // 若请求期间用户已切换/新建会话或切换了项目，丢弃旧回复避免污染当前视图
+    if (mySeq !== sessionSwitchSeq || myProjectId !== props.projectId) {
+      return;
+    }
 
     // 原地替换或追加草稿卡片
     for (const d of res.drafts || []) {
@@ -287,20 +328,77 @@ async function sendMessage(overrideText?: string) {
       content: res.reply,
       candidates: res.candidates,
       toolTrace: res.toolTrace,
+      exports: res.exports,
       createdAt: new Date().toISOString(),
     });
     await scrollToBottom();
-    await syncCurrentSession();
+    await syncCurrentSession(mySessionId, mySeq, myProjectId);
   } catch (err) {
-    messages.value.push({
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      content: `处理失败：${(err as Error).message}`,
-      createdAt: new Date().toISOString(),
-    });
-    await scrollToBottom();
+    if (mySeq === sessionSwitchSeq && myProjectId === props.projectId) {
+      messages.value.push({
+        id: crypto.randomUUID(),
+        role: 'assistant',
+        content: `处理失败：${(err as Error).message}`,
+        createdAt: new Date().toISOString(),
+      });
+      await scrollToBottom();
+    }
   } finally {
     sending.value = false;
+  }
+}
+
+/** 下载对话内旁路生成的 UTF-8 BOM CSV 导出卡片 */
+function downloadExportCard(exp: AiExportCard) {
+  if (!exp.csvContent) {
+    store.toast('该导出文件已归档元数据，请重新向助手发起导出', 'warn');
+    return;
+  }
+  const content = exp.csvContent.startsWith('\uFEFF') ? exp.csvContent : `\uFEFF${exp.csvContent}`;
+  const blob = new Blob([content], { type: exp.mimeType || 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = exp.fileName || 'export.csv';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  store.toast(`已开始下载 ${exp.fileName}`, 'ok');
+}
+
+function formatByteSize(bytes: number): string {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+}
+
+/** 委托处理 Markdown 表格内「复制表格 (TSV)」按钮点击 */
+async function onBodyClick(e: MouseEvent) {
+  const btn = (e.target as HTMLElement | null)?.closest('.md-copy-tsv-btn') as HTMLElement | null;
+  if (!btn) return;
+  const wrap = btn.closest('.md-table-wrap');
+  const table = wrap?.querySelector('table');
+  if (!table) return;
+  const lines: string[] = [];
+  for (const tr of Array.from(table.querySelectorAll('tr'))) {
+    const cells = Array.from(tr.querySelectorAll('th, td')).map((el) =>
+      (el.textContent || '').replace(/\r?\n|\t/g, ' ').trim(),
+    );
+    lines.push(cells.join('\t'));
+  }
+  const tsv = lines.join('\n');
+  try {
+    await navigator.clipboard.writeText(tsv);
+    store.toast('已复制表格为 TSV（可直接粘贴至 Excel）', 'ok');
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = tsv;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    store.toast('已复制表格为 TSV（可直接粘贴至 Excel）', 'ok');
   }
 }
 
@@ -404,7 +502,7 @@ function removeDraft(draftId: string) {
         </div>
       </div>
 
-      <div ref="bodyRef" class="drawer-body" style="display: flex; flex-direction: column; gap: 12px">
+      <div ref="bodyRef" class="drawer-body" style="display: flex; flex-direction: column; gap: 12px" @click="onBodyClick">
         <!-- 空态：展示当前用户可用能力与项目快捷提问芯片 -->
         <div v-if="messages.length === 0 && drafts.length === 0" class="card" style="background: var(--fill-2); display: grid; gap: 10px">
           <div style="font-size: 13px; font-weight: 600">已为您开通的当前项目能力</div>
@@ -432,7 +530,7 @@ function removeDraft(draftId: string) {
               alignSelf: m.role === 'user' ? 'end' : 'start',
               marginLeft: m.role === 'user' ? '48px' : '0',
               marginRight: m.role === 'assistant' ? '12px' : '0',
-              background: m.role === 'user' ? 'var(--brand)' : 'var(--fill-2)',
+              background: m.role === 'user' ? 'var(--brand-solid)' : 'var(--fill-2)',
               color: m.role === 'user' ? '#fff' : 'var(--text)',
               padding: '10px 12px',
               borderRadius: '10px',
@@ -456,6 +554,22 @@ function removeDraft(draftId: string) {
             </span>
           </div>
 
+          <!-- 对话内旁路 CSV 导出下载卡片 -->
+          <div v-if="m.exports?.length" style="display: grid; gap: 6px">
+            <div v-for="exp in m.exports" :key="exp.exportId" class="ai-export-card">
+              <div style="min-width: 0">
+                <div style="font-size: 13px; font-weight: 600; color: var(--text); word-break: break-all">{{ exp.fileName }}</div>
+                <div style="font-size: 11px; color: var(--muted)">
+                  {{ exp.rowCount }} 行 × {{ exp.columns.length }} 列 · {{ formatByteSize(exp.byteSize) }}
+                  <span v-if="exp.archived"> · 已归档元数据</span>
+                </div>
+              </div>
+              <button class="btn btn-sm btn-primary" :disabled="!exp.csvContent" @click="downloadExportCard(exp)">
+                {{ exp.csvContent ? '下载 CSV' : '已归档' }}
+              </button>
+            </div>
+          </div>
+
           <!-- 模糊单元消歧候选按钮 -->
           <div v-if="m.candidates?.length" style="display: flex; flex-wrap: wrap; gap: 6px">
             <button
@@ -471,7 +585,7 @@ function removeDraft(draftId: string) {
         </div>
 
         <!-- 两段式可编辑确认草稿卡片列表 -->
-        <div v-for="d in drafts" :key="d.draftId" class="card" style="border: 1.5px solid var(--brand); background: #fff; display: grid; gap: 10px">
+        <div v-for="d in drafts" :key="d.draftId" class="card" style="border: 1.5px solid var(--brand); background: var(--card); display: grid; gap: 10px">
           <div style="display: flex; justify-content: space-between; align-items: center">
             <div>
               <span class="tag" :class="d.status === 'committed' ? 'tag-ok' : 'tag-warn'">

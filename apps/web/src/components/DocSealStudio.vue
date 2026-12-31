@@ -195,7 +195,7 @@ function handleIssueClick() {
     <!-- 三栏工作台 -->
     <div style="flex: 1; display: grid; grid-template-columns: 280px 1fr 270px; overflow: hidden">
       <!-- 左栏：已授权电子章库 -->
-      <div style="background: #f8fafc; border-right: 1px solid #cbd5e1; padding: 14px; overflow-y: auto; display: grid; gap: 10px; align-content: start">
+      <div style="background: var(--fill-2); border-right: 1px solid var(--line); padding: 14px; overflow-y: auto; display: grid; gap: 10px; align-content: start">
         <strong style="font-size: 13px">已授权电子章（点击加盖）</strong>
         <div v-if="usableSeals.length === 0" style="font-size: 12px; color: var(--muted)">当前角色暂无可用电子章</div>
         <div v-for="s in usableSeals" :key="s.id" class="card" style="padding: 10px; display: grid; gap: 8px">
@@ -217,7 +217,7 @@ function handleIssueClick() {
       <div style="overflow: auto; padding: 24px; display: flex; justify-content: center; align-items: flex-start; background: #334155">
         <div
           ref="stageRef"
-          style="position: relative; width: 680px; min-height: 960px; background: #fff; box-shadow: 0 8px 32px rgba(0,0,0,0.45); padding: 48px 52px; font-family: 'SimSun', 'Songti SC', serif; line-height: 1.85; user-select: none"
+          style="position: relative; width: 680px; min-height: 960px; background: #fff; color: #111827; box-shadow: 0 8px 32px rgba(0,0,0,0.45); padding: 48px 52px; font-family: 'SimSun', 'Songti SC', serif; line-height: 1.85; user-select: none"
         >
           <div v-html="renderedHtml"></div>
 
@@ -262,7 +262,7 @@ function handleIssueClick() {
       </div>
 
       <!-- 右栏：当前已放置印章参数微调 -->
-      <div style="background: #f8fafc; border-left: 1px solid #cbd5e1; padding: 14px; overflow-y: auto; display: grid; gap: 10px; align-content: start">
+      <div style="background: var(--fill-2); border-left: 1px solid var(--line); padding: 14px; overflow-y: auto; display: grid; gap: 10px; align-content: start">
         <strong style="font-size: 13px">已盖印章列表 ({{ placements.length }})</strong>
         <div v-if="placements.length === 0" style="font-size: 12px; color: var(--muted)">点击左侧印章添加到 A4 画布后可拖拽定位。</div>
         <div
@@ -282,7 +282,7 @@ function handleIssueClick() {
           </div>
         </div>
 
-        <div v-if="activePlacement" class="card" style="padding: 10px; display: grid; gap: 8px; background: #fff">
+        <div v-if="activePlacement" class="card" style="padding: 10px; display: grid; gap: 8px; background: var(--card)">
           <strong style="font-size: 12px">微调选中印章</strong>
           <div>
             <label class="field-label">尺寸宽度 (mm)：{{ activePlacement.widthMm }}</label>

@@ -203,6 +203,13 @@ function resolveExternalUrl(appItem: { url: string; passContext?: boolean }): st
           </select>
         </div>
         <div class="topbar-right">
+          <button
+            class="btn btn-text btn-icon"
+            :title="store.theme === 'dark' ? '切换浅色主题' : '切换深色主题'"
+            @click="store.toggleTheme"
+          >
+            <MdIcon :name="store.theme === 'dark' ? 'sun' : 'moon'" :size="17" />
+          </button>
           <button v-if="projectId" class="btn btn-text" @click="helpOpen = true">
             <MdIcon name="help" :size="16" />
             <span>手册与反馈</span>

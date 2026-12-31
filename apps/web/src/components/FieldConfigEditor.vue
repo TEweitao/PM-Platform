@@ -68,7 +68,7 @@ function updateOptions(field: CustomFieldDef, raw: string) {
       <div
         v-for="(f, idx) in modelValue"
         :key="idx"
-        style="display: grid; grid-template-columns: 1.2fr 1.2fr 1fr auto; gap: 8px; align-items: center; background: #fff; padding: 8px; border-radius: 6px; border: 1px solid var(--line)"
+        style="display: grid; grid-template-columns: 1.2fr 1.2fr 1fr auto; gap: 8px; align-items: center; background: var(--card); padding: 8px; border-radius: 6px; border: 1px solid var(--line)"
       >
         <div>
           <label class="field-label">中文显示名</label>

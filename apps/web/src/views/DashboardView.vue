@@ -227,7 +227,7 @@ async function runAgentCompose() {
     <div
       v-if="metrics && metrics.alerts.length > 0"
       class="card mob-only"
-      style="background: #fff7ed; border-color: #fed7aa; padding: 10px 12px; font-size: 13px; color: #9a3412"
+      style="background: var(--warn-weak); border-color: var(--warn); padding: 10px 12px; font-size: 13px; color: var(--warn)"
       @click="router.push(`/p/${projectId}/ledger`)"
     >
       当前有 <strong>{{ metrics.alerts.length }}</strong> 项临期/逾期预警，点击查看台账 →

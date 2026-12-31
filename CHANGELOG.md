@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.7.0] - 2026-12-31
+
+全面加固内置 AI Agent、开放外部 Agent API、多会话防竞态同步与全站深色主题体系。
+
+### Added
+- **跨表集合聚合引擎与安全序列化器**（`apps/server/src/modules/unit-analytics.ts`）：
+  - 新增 `listBoqCatalog` 清单字典全量查询（类别汇总 + 分页 + 关键词），避免模型盲猜清单名称；
+  - 新增 `analyzeUnitsByBoq` 联查 `work_units + sections + unit_boq_quantities + boq_items`，支持 `includeAny`/`includeAll`/`exclude`/`only`（区分 `strict` / `same_category` / `ignore_auxiliary` 三口径）、共现项 Top-15 自动诊断、多维 `groupBy` 及标段隔离；
+  - 新增 `serializeToolOutput` 结构化预算裁剪器（严禁对 JSON 字符串直接 `.slice()`，始终输出合法 JSON 并附带 `_meta` 裁剪说明）；
+  - 新增 `buildCsvWithBom`（RFC 4180 转义 + UTF-8 BOM）。
+- **内置 AI 助手升级至 15 只读 + 11 草稿工具与对话内导出**：
+  - 新增 `list_boq_catalog`、`analyze_units_by_boq`、`export_dataset_csv` 工具（老项目经 `readToolsVersion` 自动平滑补齐）；
+  - 完整 CSV 通过 `exports` 旁路透传给前端渲染下载卡片（仅轻量元数据喂给 LLM），会话云端持久化自动归档超大导出内容防止撑爆存储；
+  - Markdown GFM 表格新增顶部「复制表格 (TSV)」一键复制工具条。
+- **外部 Agent API 只读分析/导出 POST 白名单与自描述接入文档**：
+  - 新增 `READONLY_POST_ALLOWLIST`，允许只读密钥调用 `POST /api/agent/v1/analytics/units` 与 `POST /api/agent/v1/export/units.csv`，其余写/删接口保持严格 `403 FORBIDDEN_METHOD` 熔断；
+  - 新增 `GET /api/agent/v1/docs`（支持 `?format=markdown|json`），凭密钥动态返回权限边界、阶段枚举、自定义字段与可用端点清单；`GET /api/agent/v1/boq` 补充可选过滤与分页；
+  - `ProjectAdminView.vue` 颁发 API Key 卡片及密钥列表新增「复制密钥」与「一键复制 Agent 接入文档 (Markdown)」按钮。
+- **全站深色主题（M3 Dark）**：
+  - `tokens.css` 新增 `html[data-theme="dark"]` 完整深色令牌组并强制声明 `color-scheme: dark;`；
+  - 顶栏新增深色/浅色切换按钮（持久化 `localStorage.pmp_theme` 并在首屏挂载前应用防闪烁），适配原生 `<select>/<option>/<optgroup>` 与输入框 hover/focus 防闪白。
+
+### Fixed
+- **工具循环上限兜底与裸 `<tool_call>` 协议标签清洗**：`maxToolRounds` 默认升至 `8`（上限 `12`），`maxHistoryTurns` 默认 `14`（单条 `3600` 字、总预算 `24k`）；达轮次上限强制触发无 `tools` 总结请求，新增 `detectAndCleanLeakedToolTags` 清洗与空回复重试并接入 `scheduler.ts`；修复前端 `sendMessage` 先 push 当前消息再截 `history` 导致的重复提问。
+- **多会话竞态与跨项目 ID 串台修复**：`AiChatDrawer.vue` 引入 `sessionSwitchSeq`/`projectLoadSeq` 防异步旧回复覆写新建空白会话，新建会话同步清空 `drafts`，无缓存切换项目重置 UUID；服务端 `POST /ai/sessions` 校验归属防跨项目/跨用户覆写。
+- **清理深色主题下硬编码浅底/深字隐患**：修复 `AiChatDrawer` 草稿卡、`DashboardWidgetRenderer` SVG 环形仪表盘中心文字（`#1d2129`）与环心（`#fff`）、`ProjectAdminView` 密钥卡、`DashboardView` 预警条、`HelpFeedbackModal`、`FieldConfigEditor`、`DocSealStudio` 侧栏及 `DocumentsView` 未定义 `var(--border)`。
+
+### Verified
+- **隔离实例端到端浏览器可视化验收通过（`http://127.0.0.1:3011`，0 console/page error，0 HTTP ≥400）**：完成初始化向导、示例项目 `DEMO-2026-01` 生成、深色主题切换与刷新持久化（`html[data-theme="dark"]` + `color-scheme: dark;`）、总览驾驶舱环形图与曲线对比度、AI 助手抽屉草稿卡与「新对话」防跳回旧会话、开放 API Key 颁发与一键复制接入文档按钮、系统管理运行护栏 3×3 网格及工程主数据/计划与排期/文档与签章/手册与反馈弹窗巡检。
+
 ## [v0.6.1] - 2026-12-27
 
 基于 `v0.6.0` 全站浏览器端到端可视化验收结果，一次性修复 7 项响应式布局、交互防遮挡、预警国际化/去重与 M3 视觉一致性细节。

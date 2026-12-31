@@ -23,6 +23,18 @@ import { checkUserRateLimit } from '../core/ai-guard.js';
 import { dispatchExternalNotify, summarizeProjectAlerts } from '../core/notify.js';
 import { computeSectionPrepayMap } from './settlement.js';
 import { syncMilestonesInternal } from './milestones.js';
+import {
+  analyzeUnitsByBoq,
+  buildCsvWithBom,
+  listBoqCatalog,
+  type UnitBoqAnalysisQuery,
+} from './unit-analytics.js';
+
+/** 只读 API Key 允许调用的非 GET 端点精确白名单（保持其余写/删端点严格 403 熔断） */
+const READONLY_POST_ALLOWLIST = new Set([
+  '/api/agent/v1/analytics/units',
+  '/api/agent/v1/export/units.csv',
+]);
 
 function sha256(raw: string): string {
   return crypto.createHash('sha256').update(raw).digest('hex');
@@ -185,7 +197,12 @@ async function authenticateAgentKey(
     reply.code(403).send({ ok: false, code: 'API_KEY_EXPIRED', msg: '该 API Key 已过期', traceId });
     return null;
   }
-  if (requireWrite && apiKey.permissionMode !== 'write') {
+  const cleanPath = req.url.split('?')[0];
+  const isReadonlyPostAllowed = req.method === 'POST' && READONLY_POST_ALLOWLIST.has(cleanPath);
+  if (
+    apiKey.permissionMode !== 'write' &&
+    (requireWrite || (req.method !== 'GET' && req.method !== 'HEAD' && !isReadonlyPostAllowed))
+  ) {
     reply.code(403).send({ ok: false, code: 'FORBIDDEN_METHOD', msg: '只读密钥严禁调用写入接口', traceId });
     return null;
   }
@@ -516,12 +533,189 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
   app.get('/api/agent/v1/boq', async (req, reply) => {
     const a = await authenticateAgentKey(ctx, req, reply, false);
     if (!a) return;
+    const q = (req.query || {}) as { keyword?: string; category?: string; limit?: string; offset?: string };
+    const hasFilter = Boolean(q.keyword || q.category || q.limit || q.offset);
+    if (hasFilter) {
+      const catalog = await listBoqCatalog(ctx, a.apiKey.projectId, {
+        keyword: q.keyword,
+        category: q.category,
+        limit: q.limit ? Number(q.limit) : undefined,
+        offset: q.offset ? Number(q.offset) : undefined,
+      });
+      await logAgentAccess(ctx, a, req, 'boq', 200);
+      return { ok: true, traceId: a.traceId, data: catalog };
+    }
     const rows = await ctx.db.query<Record<string, unknown>>(
       'SELECT code, category, name, spec, unit, unit_price, extra_fields_json FROM boq_items WHERE project_id = ? ORDER BY sort_no ASC, code ASC',
       [a.apiKey.projectId],
     );
     await logAgentAccess(ctx, a, req, 'boq', 200);
     return { ok: true, traceId: a.traceId, data: rows };
+  });
+
+  app.post('/api/agent/v1/analytics/units', async (req, reply) => {
+    const a = await authenticateAgentKey(ctx, req, reply, false);
+    if (!a) return;
+    const proj = await ctx.db.queryOne<{ settings_json: string }>('SELECT settings_json FROM projects WHERE id = ?', [
+      a.apiKey.projectId,
+    ]);
+    const settings = safeJsonParse<ProjectSettings>(proj?.settings_json, {} as ProjectSettings);
+    const body = (req.body || {}) as UnitBoqAnalysisQuery;
+    const result = await analyzeUnitsByBoq(ctx, a.apiKey.projectId, a.access, settings, {
+      ...body,
+      limit: Math.min(Math.max(Number(body.limit) || 100, 1), 1000),
+    });
+    await logAgentAccess(ctx, a, req, 'analytics', 200);
+    return { ok: true, traceId: a.traceId, data: result };
+  });
+
+  app.post('/api/agent/v1/export/units.csv', async (req, reply) => {
+    const a = await authenticateAgentKey(ctx, req, reply, false);
+    if (!a) return;
+    const proj = await ctx.db.queryOne<{ settings_json: string }>('SELECT settings_json FROM projects WHERE id = ?', [
+      a.apiKey.projectId,
+    ]);
+    const settings = safeJsonParse<ProjectSettings>(proj?.settings_json, {} as ProjectSettings);
+    const q = (req.query || {}) as { format?: string };
+    const body = (req.body || {}) as UnitBoqAnalysisQuery & { fileName?: string };
+    const maxRows = Math.min(Math.max(Number(body.limit) || 2000, 1), 5000);
+    const result = await analyzeUnitsByBoq(ctx, a.apiKey.projectId, a.access, settings, {
+      ...body,
+      includeRows: true,
+      limit: maxRows,
+      offset: 0,
+    });
+    const csv = buildCsvWithBom(result.rowColumns, result.rows);
+    const rawName = String(body.fileName || `units_export_${todayDate()}.csv`).replace(/[\\/:*?"<>|]/g, '_');
+    const fileName = rawName.toLowerCase().endsWith('.csv') ? rawName : `${rawName}.csv`;
+    await logAgentAccess(ctx, a, req, 'export_csv', 200);
+    if (q.format === 'json') {
+      return {
+        ok: true,
+        traceId: a.traceId,
+        data: { fileName, rowCount: result.rows.length, columns: result.rowColumns.map((c) => c.label), csv },
+      };
+    }
+    reply.header('content-type', 'text/csv; charset=utf-8');
+    reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+    return reply.send(csv);
+  });
+
+  app.get('/api/agent/v1/docs', async (req, reply) => {
+    const a = await authenticateAgentKey(ctx, req, reply, false);
+    if (!a) return;
+    const q = (req.query || {}) as { format?: string };
+    const [proj, sections] = await Promise.all([
+      ctx.db.queryOne<{ id: string; code: string; name: string; settings_json: string }>(
+        'SELECT id, code, name, settings_json FROM projects WHERE id = ?',
+        [a.apiKey.projectId],
+      ),
+      ctx.db.query<{ id: string; code: string; name: string; section_type: string }>(
+        'SELECT id, code, name, section_type FROM sections WHERE project_id = ? ORDER BY code ASC',
+        [a.apiKey.projectId],
+      ),
+    ]);
+    const settings = safeJsonParse<Partial<ProjectSettings>>(proj?.settings_json, {});
+    const unitLabel = settings.unitLabel || '作业单元';
+    const stages = settings.stageConfig?.stages || ['未开工', '主体施工', '已完工', '已验收'];
+    const completedStages = settings.stageConfig?.completedStages || ['已完工', '已验收', '已竣工', '已结算'];
+    const visibleSections = sections
+      .filter((s) => ctx.rbac.isSectionAllowed(a.access, String(s.id)))
+      .map((s) => ({ code: s.code, name: s.name, sectionType: s.section_type }));
+    const isWrite = a.apiKey.permissionMode === 'write';
+    const isAll = a.apiKey.sectionScopes.includes('ALL');
+
+    const endpoints: Array<{ method: string; path: string; access: 'read' | 'write'; desc: string; note?: string }> = [
+      { method: 'GET', path: '/api/agent/v1/docs', access: 'read', desc: '获取当前密钥自描述接口规范（支持 ?format=markdown|json）' },
+      { method: 'GET', path: '/api/agent/v1/overview', access: 'read', desc: '项目总览、完工率与预警汇总' },
+      { method: 'GET', path: '/api/agent/v1/units', access: 'read', desc: `游标分页查询${unitLabel}列表（limit/cursor/stage/sectionCode/updatedSince）` },
+      { method: 'GET', path: '/api/agent/v1/boq', access: 'read', desc: '查询工程量清单字典（可选 keyword/category/limit/offset）' },
+      { method: 'POST', path: '/api/agent/v1/analytics/units', access: 'read', desc: `跨表联合统计${unitLabel}×清单（includeAny/includeAll/exclude/only/onlyMode/groupBy/共现诊断）`, note: '只读 POST 白名单' },
+      { method: 'POST', path: '/api/agent/v1/export/units.csv', access: 'read', desc: '按分析条件导出带 UTF-8 BOM 的 CSV（加 ?format=json 返回 JSON 包装）', note: '只读 POST 白名单' },
+      { method: 'GET', path: '/api/agent/v1/ledgers/:resourceType', access: 'read', desc: '查询业务台账记录（contracts/changes/bonds/permits/meetings/actions/supervision 等）' },
+      { method: 'GET', path: '/api/agent/v1/milestones', access: 'read', desc: '查询里程碑节点达成情况' },
+      { method: 'GET', path: '/api/agent/v1/settlement/summary', access: 'read', desc: '查询各标段预付款抵扣与结算汇总' },
+      { method: 'GET', path: '/api/agent/v1/export/unit-dossier/:code', access: 'read', desc: `导出指定${unitLabel}“一图一档”电子交付档案` },
+    ];
+    if (isAll) {
+      endpoints.push({ method: 'GET', path: '/api/agent/v1/health/audit', access: 'read', desc: '跨表数据健康体检（仅全标段密钥）' });
+    }
+    if (isWrite) {
+      endpoints.push(
+        { method: 'POST', path: '/api/agent/v1/units/progress', access: 'write', desc: `推进${unitLabel}施工阶段` },
+        { method: 'POST', path: '/api/agent/v1/ledgers/:resourceType', access: 'write', desc: '新增业务台账记录' },
+      );
+      if (isAll) {
+        endpoints.push({ method: 'POST', path: '/api/agent/v1/notifications/broadcast', access: 'write', desc: '发送外部通知广播（仅全标段读写密钥）' });
+      }
+    }
+
+    const host = String(req.headers.host || 'localhost:3000');
+    const proto = String(req.headers['x-forwarded-proto'] || 'http');
+    const baseUrl = `${proto}://${host}`;
+    const markdown = [
+      `# ${proj?.name || '工程项目'} Agent API 接入规范`,
+      '',
+      `- **Base URL**: \`${baseUrl}\``,
+      `- **认证方式**: 请求头携带 \`X-API-Key: <API_KEY>\` 或 \`Authorization: Bearer <API_KEY>\``,
+      `- **当前密钥**: \`${a.apiKey.name}\`（模式：\`${a.apiKey.permissionMode}\`，限流：\`${a.apiKey.rateLimitPerMin} 次/分钟\`，有效期：\`${a.apiKey.expiresAt || '永久'}\`）`,
+      `- **授权标段**: ${visibleSections.map((s) => `\`${s.code}\` ${s.name}`).join('、') || (isAll ? '全标段' : '无')}`,
+      `- **${unitLabel}阶段枚举**: ${stages.map((s) => `\`${s}\``).join('、')}（完工口径：${completedStages.map((s) => `\`${s}\``).join('、')}）`,
+      '',
+      '## 可用接口清单（按当前密钥权限动态裁剪）',
+      '',
+      '| 方法 | 路径 | 权限 | 说明 |',
+      '| :--- | :--- | :---: | :--- |',
+      ...endpoints.map((ep) => `| \`${ep.method}\` | \`${ep.path}\` | ${ep.access}${ep.note ? ` (${ep.note})` : ''} | ${ep.desc} |`),
+      '',
+      ...(isWrite
+        ? []
+        : ['> 注意：当前为 **只读密钥**，仅允许调用 GET 及白名单内的只读分析/导出 POST 接口；其余写入或删除接口一律返回 `403 FORBIDDEN_METHOD`。', '']),
+      '## 复杂跨表集合分析示例',
+      '',
+      '```bash',
+      `curl -X POST "${baseUrl}/api/agent/v1/analytics/units" \\`,
+      '  -H "X-API-Key: <API_KEY>" \\',
+      '  -H "Content-Type: application/json" \\',
+      '  -d \'{"completedOnly":true,"only":["清单项A","清单项B"],"onlyMode":"ignore_auxiliary","groupBy":["sectionCode"]}\'',
+      '```',
+      '',
+      '## 自定义扩展字段字典',
+      '',
+      ...(Array.isArray(settings.unitFields) && settings.unitFields.length
+        ? settings.unitFields.map((f) => `- \`extra:${f.key}\` — ${f.label}`)
+        : ['- 当前无自定义扩展字段']),
+    ].join('\n');
+
+    await logAgentAccess(ctx, a, req, 'docs', 200);
+    const wantsMd = q.format === 'markdown' || String(req.headers.accept || '').includes('text/markdown');
+    if (wantsMd) {
+      reply.header('content-type', 'text/markdown; charset=utf-8');
+      return reply.send(markdown);
+    }
+    return {
+      ok: true,
+      traceId: a.traceId,
+      data: {
+        baseUrl,
+        project: { id: proj?.id, code: proj?.code, name: proj?.name, unitLabel },
+        keyProfile: {
+          name: a.apiKey.name,
+          permissionMode: a.apiKey.permissionMode,
+          sectionScopes: a.apiKey.sectionScopes,
+          rateLimitPerMin: a.apiKey.rateLimitPerMin,
+          expiresAt: a.apiKey.expiresAt || null,
+        },
+        stages,
+        completedStages,
+        visibleSections,
+        unitFields: (settings.unitFields || []).map((f) => ({ key: f.key, label: f.label, type: f.type })),
+        boqFields: (settings.boqFields || []).map((f) => ({ key: f.key, label: f.label, type: f.type })),
+        readonlyPostAllowlist: Array.from(READONLY_POST_ALLOWLIST),
+        endpoints,
+        markdown,
+      },
+    };
   });
 
   app.get('/api/agent/v1/ledgers/:resourceType', async (req, reply) => {

@@ -321,6 +321,9 @@ export const AGENT_READ_TOOLS: Array<{ key: AgentReadToolKey; label: string; des
   { key: 'search_user_manual', label: '内置使用手册检索', desc: '检索通用平台操作指南并提示当前角色权限边界' },
   { key: 'query_user_feedback', label: '反馈工单进度查询', desc: '查询本人或全项目反馈工单处理状态与回复' },
   { key: 'query_construction_plan', label: '施工规划与关键路径查询', desc: '查询当前激活 WBS 计划、关键路径、偏差及就绪阻滞' },
+  { key: 'list_boq_catalog', label: '工程量清单字典查询', desc: '检索去重后的清单编码、类别与名称，辅助精确统计' },
+  { key: 'analyze_units_by_boq', label: '跨表单元与清单集合统计', desc: '按完工状态、标段与清单集合条件（含共现诊断）聚合分析' },
+  { key: 'export_dataset_csv', label: '对话内数据导出 CSV', desc: '生成带 UTF-8 BOM 的可下载 CSV 文件卡片（旁路透传）' },
 ];
 
 /** 可起草登记类型元数据 */
@@ -359,7 +362,11 @@ export function createDefaultProjectAgentConfig(): ProjectAgentConfig {
       'search_user_manual',
       'query_user_feedback',
       'query_construction_plan',
+      'list_boq_catalog',
+      'analyze_units_by_boq',
+      'export_dataset_csv',
     ],
+    readToolsVersion: 2,
     writableKinds: [
       'meeting_bundle',
       'supervision',

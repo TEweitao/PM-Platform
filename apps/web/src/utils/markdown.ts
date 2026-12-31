@@ -151,7 +151,9 @@ export function renderMarkdown(md: string): string {
             )
             .join('')}</tbody>`
         : '';
-      htmlBlocks.push(`<div class="md-table-wrap"><table>${thead}${tbody}</table></div>`);
+      htmlBlocks.push(
+        `<div class="md-table-wrap"><div class="md-table-bar"><span>数据表格</span><button type="button" class="md-copy-tsv-btn">复制表格 (TSV)</button></div><table>${thead}${tbody}</table></div>`,
+      );
       continue;
     }
 

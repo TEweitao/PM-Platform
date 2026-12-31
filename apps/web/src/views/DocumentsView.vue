@@ -972,7 +972,7 @@ watch(projectId, loadAll);
         <div v-for="s in seals" :key="s.id" class="col-4 card" style="display: flex; gap: 12px; align-items: center">
           <img
             :src="authorizedUrl(`/api/v1/projects/${projectId}/docs/seals/${s.id}/image`)"
-            style="width: 72px; height: 72px; object-fit: contain; background: #fff; border: 1px solid var(--border); border-radius: 8px"
+            style="width: 72px; height: 72px; object-fit: contain; background: #fff; border: 1px solid var(--line); border-radius: 8px"
           />
           <div style="flex: 1; min-width: 0">
             <div style="font-weight: 600">{{ s.name }}</div>

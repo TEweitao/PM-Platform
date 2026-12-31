@@ -141,7 +141,7 @@ const progressItems = computed(() => {
 const isDonut = computed(() => props.widget.visual?.donut !== false);
 const pieTotal = computed(() => seriesData.value.reduce((s, d) => s + Math.max(0, d.value), 0));
 const pieGradient = computed(() => {
-  if (!pieTotal.value) return 'conic-gradient(#e5eaf2 0deg 360deg)';
+  if (!pieTotal.value) return 'conic-gradient(var(--line) 0deg 360deg)';
   let acc = 0;
   const segs = seriesData.value.map((d, idx) => {
     const start = (acc / pieTotal.value) * 360;
@@ -317,7 +317,7 @@ const curveModel = computed(() => {
     <!-- 2. 环形仪表盘 -->
     <div v-else-if="widget.type === 'gauge_ring'" style="display: flex; align-items: center; gap: 16px; padding: 4px 0">
       <svg width="112" height="112" viewBox="0 0 112 112" style="flex-shrink: 0">
-        <circle cx="56" cy="56" :r="gaugeModel.r" fill="none" stroke="#eef2f8" stroke-width="10" />
+        <circle cx="56" cy="56" :r="gaugeModel.r" fill="none" stroke="var(--line)" stroke-width="10" />
         <circle
           cx="56"
           cy="56"
@@ -330,7 +330,7 @@ const curveModel = computed(() => {
           :stroke-dashoffset="gaugeModel.dashOffset"
           transform="rotate(-90 56 56)"
         />
-        <text x="56" y="61" text-anchor="middle" font-size="18" font-weight="700" fill="#1d2129">{{ gaugeModel.pct }}%</text>
+        <text x="56" y="61" text-anchor="middle" font-size="18" font-weight="700" fill="var(--text)">{{ gaugeModel.pct }}%</text>
       </svg>
       <div style="font-size: 12px; display: grid; gap: 4px">
         <div style="font-size: 16px; font-weight: 700" class="num">
@@ -420,7 +420,7 @@ const curveModel = computed(() => {
       >
         <div
           v-if="isDonut"
-          style="width: 76px; height: 76px; border-radius: 50%; background: #fff; display: grid; place-items: center; font-size: 11px; color: var(--muted)"
+          style="width: 76px; height: 76px; border-radius: 50%; background: var(--card); display: grid; place-items: center; font-size: 11px; color: var(--muted)"
         >
           共 {{ seriesData.length }} 项
         </div>
@@ -441,13 +441,13 @@ const curveModel = computed(() => {
     <div v-else-if="widget.type === 'trend_line'">
       <div v-if="trendPoints.list.length === 0" style="color: var(--muted); font-size: 13px">暂无趋势数据</div>
       <svg v-else viewBox="0 0 460 170" style="width: 100%; height: 170px">
-        <line x1="25" y1="128" x2="435" y2="128" stroke="#e5eaf2" />
+        <line x1="25" y1="128" x2="435" y2="128" stroke="var(--line)" />
         <polygon v-if="widget.visual?.area && trendPoints.areaPts" :points="trendPoints.areaPts" fill="rgba(22, 93, 255, 0.14)" />
         <polyline fill="none" stroke="#165dff" stroke-width="2.5" :points="trendPoints.outPts" />
         <polyline v-if="trendPoints.hasSecondary" fill="none" stroke="#00b42a" stroke-width="2.5" :points="trendPoints.payPts" />
         <g v-for="pt in trendPoints.list" :key="pt.label">
           <circle :cx="pt.x" :cy="pt.y1" r="4" fill="#165dff" />
-          <text :x="pt.x" y="148" text-anchor="middle" font-size="10" fill="#86909c">{{ pt.label }}</text>
+          <text :x="pt.x" y="148" text-anchor="middle" font-size="10" fill="var(--muted)">{{ pt.label }}</text>
         </g>
       </svg>
     </div>

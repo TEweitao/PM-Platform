@@ -115,13 +115,26 @@ function normalizeProjectSettings(raw?: Partial<ProjectSettings> | null): Projec
     boqFields: Array.isArray(src.boqFields) ? src.boqFields : def.boqFields,
     milestonePercents: Array.isArray(src.milestonePercents) && src.milestonePercents.length > 0 ? src.milestonePercents : def.milestonePercents,
     enabledModules: Array.isArray(src.enabledModules) && src.enabledModules.length > 0 ? src.enabledModules : def.enabledModules,
-    agent: {
-      ...defAgent,
-      ...(src.agent || {}),
-      readTools: Array.isArray(src.agent?.readTools) ? src.agent.readTools : defAgent.readTools,
-      writableKinds: Array.isArray(src.agent?.writableKinds) ? src.agent.writableKinds : defAgent.writableKinds,
-      quickPrompts: Array.isArray(src.agent?.quickPrompts) ? src.agent.quickPrompts : defAgent.quickPrompts,
-    },
+    agent: (() => {
+      const hasCustomReadTools = Array.isArray(src.agent?.readTools);
+      const readTools = hasCustomReadTools ? [...src.agent!.readTools!] : [...defAgent.readTools];
+      const prevVersion = Number(src.agent?.readToolsVersion ?? 1);
+      if (hasCustomReadTools && prevVersion < 2) {
+        if (readTools.includes('query_boq') || readTools.includes('search_units')) {
+          for (const extra of ['list_boq_catalog', 'analyze_units_by_boq', 'export_dataset_csv'] as const) {
+            if (!readTools.includes(extra)) readTools.push(extra);
+          }
+        }
+      }
+      return {
+        ...defAgent,
+        ...(src.agent || {}),
+        readTools,
+        readToolsVersion: Math.max(prevVersion, 2),
+        writableKinds: Array.isArray(src.agent?.writableKinds) ? src.agent.writableKinds : defAgent.writableKinds,
+        quickPrompts: Array.isArray(src.agent?.quickPrompts) ? src.agent.quickPrompts : defAgent.quickPrompts,
+      };
+    })(),
     watermark: {
       ...defWm,
       ...(src.watermark || {}),

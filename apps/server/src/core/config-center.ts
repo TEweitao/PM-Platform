@@ -162,9 +162,11 @@ function defaultConfigs(): ConfigMap {
         apiKey: '',
       },
       guardrails: {
-        maxToolRounds: 4,
+        maxToolRounds: 8,
         deadlineMs: 55000,
-        maxHistoryTurns: 8,
+        maxHistoryTurns: 14,
+        maxHistoryMsgChars: 3600,
+        toolOutputMaxChars: 16000,
         maxImages: 3,
         imageMaxEdge: 1280,
         pdfMaxPages: 5,

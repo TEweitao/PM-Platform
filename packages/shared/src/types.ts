@@ -420,7 +420,10 @@ export type AgentReadToolKey =
   | 'query_scheduled_tasks'
   | 'search_user_manual'
   | 'query_user_feedback'
-  | 'query_construction_plan';
+  | 'query_construction_plan'
+  | 'list_boq_catalog'
+  | 'analyze_units_by_boq'
+  | 'export_dataset_csv';
 
 /** 可起草登记类型标识 */
 export type AiDraftKind =
@@ -447,12 +450,16 @@ export interface AiScenarioModelOverride {
 
 /** 全局 Agent 运行护栏与安全红线 */
 export interface AiGuardrailsConfig {
-  /** 单轮对话最大 Tool 调用轮次（1~8） */
+  /** 单轮对话最大 Tool 调用轮次（1~12） */
   maxToolRounds: number;
   /** 单次请求硬超时（毫秒） */
   deadlineMs: number;
-  /** 历史保留轮数（2~20） */
+  /** 历史保留轮数（2~30） */
   maxHistoryTurns: number;
+  /** 单条历史消息保留字符上限（默认 3600） */
+  maxHistoryMsgChars?: number;
+  /** 单个工具输出序列化字符预算（默认 16000） */
+  toolOutputMaxChars?: number;
   /** 单次最大附带图片数（1~5） */
   maxImages: number;
   /** 图片端侧压缩长边上限（px） */
@@ -481,6 +488,8 @@ export interface ProjectAgentConfig {
   planningPromptHint?: string;
   /** 本项目开放的只读查数 Tool 列表 */
   readTools: AgentReadToolKey[];
+  /** 只读工具清单迁移版本（用于老项目平滑补齐新工具） */
+  readToolsVersion?: number;
   /** 本项目开放的两段式草稿登记类型 */
   writableKinds: AiDraftKind[];
   /** 项目专属口径补充提示词 */
@@ -527,6 +536,19 @@ export interface AiToolTraceItem {
   summary: string;
 }
 
+/** 对话内旁路 CSV 导出卡片 */
+export interface AiExportCard {
+  exportId: string;
+  fileName: string;
+  mimeType: string;
+  rowCount: number;
+  columns: string[];
+  byteSize: number;
+  csvContent?: string;
+  archived?: boolean;
+  summary?: string;
+}
+
 /** 会话单条消息 */
 export interface AiChatMessage {
   id: string;
@@ -536,6 +558,7 @@ export interface AiChatMessage {
   drafts?: AiDraftCard[];
   candidates?: AiCandidateItem[];
   toolTrace?: AiToolTraceItem[];
+  exports?: AiExportCard[];
   createdAt: string;
 }
 
