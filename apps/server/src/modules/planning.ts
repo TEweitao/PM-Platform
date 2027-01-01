@@ -23,6 +23,7 @@ import {
   type PlanItemRecord,
   type PlanLevel,
   type PlanPredecessor,
+  type ProjectAccessContext,
   type PlanningDraftSpec,
   type PlanningMethod,
   type PlanningMethodParams,
@@ -537,6 +538,152 @@ export async function computeScheduleCurve(
   };
 }
 
+/** 可复用：计算作业单元多因子施工难度评分 */
+export async function computePlanningDifficulty(
+  ctx: AppContext,
+  projectId: string,
+  access: ProjectAccessContext,
+  sectionId?: string,
+) {
+  const proj = await ctx.db.queryOne<{ settings_json: string }>('SELECT settings_json FROM projects WHERE id = ?', [
+    projectId,
+  ]);
+  const settings = safeJson<ProjectSettings>(proj?.settings_json, {} as ProjectSettings);
+  const factors = settings.planning?.difficultyFactors?.length
+    ? settings.planning.difficultyFactors
+    : createDefaultPlanningConfig().difficultyFactors;
+
+  const allUnits = await ctx.db.query<Record<string, unknown>>(
+    `SELECT u.*, s.code AS section_code, s.name AS section_name
+     FROM work_units u
+     LEFT JOIN sections s ON s.id = u.section_id
+     WHERE u.project_id = ?`,
+    [projectId],
+  );
+  const scoped = allUnits.filter(
+    (u) =>
+      ctx.rbac.isSectionAllowed(access, u.section_id ? String(u.section_id) : null) &&
+      (!sectionId || u.section_id === sectionId),
+  );
+  const scored = scoreUnitsByFactors(scoped, factors);
+  return {
+    factors,
+    items: scored.map((s) => ({
+      id: String(s.unit.id),
+      code: String(s.unit.code),
+      name: String(s.unit.name),
+      sectionId: s.unit.section_id ? String(s.unit.section_id) : null,
+      sectionCode: String(s.unit.section_code || ''),
+      sectionName: String(s.unit.section_name || ''),
+      region: String(s.unit.region || ''),
+      currentStage: String(s.unit.current_stage || ''),
+      estimatedAmount: toSafeNumber(s.unit.estimated_amount),
+      plannedStartDate: String(s.unit.planned_start_date || ''),
+      plannedEndDate: String(s.unit.planned_end_date || ''),
+      difficultyScore: s.score,
+      difficultyLevel: s.level,
+      breakdown: s.breakdown,
+    })),
+  };
+}
+
+/** 可复用：按标准或自定义维度进行分类汇总统计 */
+export async function computePlanningClassify(
+  ctx: AppContext,
+  projectId: string,
+  access: ProjectAccessContext,
+  opts: { field?: string; sectionId?: string } = {},
+) {
+  const field = String(opts.field || 'region').trim();
+  const proj = await ctx.db.queryOne<{ name: string; settings_json: string }>(
+    'SELECT name, settings_json FROM projects WHERE id = ?',
+    [projectId],
+  );
+  const settings = safeJson<ProjectSettings>(proj?.settings_json, {} as ProjectSettings);
+  const completedStages = settings.stageConfig?.completedStages || ['已完工', '已验收', '已竣工', '已结算'];
+
+  const units = await ctx.db.query<Record<string, unknown>>(
+    `SELECT u.*, s.code AS section_code, s.name AS section_name
+     FROM work_units u
+     LEFT JOIN sections s ON s.id = u.section_id
+     WHERE u.project_id = ?`,
+    [projectId],
+  );
+  const scoped = units.filter(
+    (u) =>
+      ctx.rbac.isSectionAllowed(access, u.section_id ? String(u.section_id) : null) &&
+      (!opts.sectionId || u.section_id === opts.sectionId),
+  );
+
+  const bucketMap = new Map<
+    string,
+    {
+      label: string;
+      unitCount: number;
+      completedCount: number;
+      estimatedAmount: number;
+      units: Array<{ code: string; name: string; sectionCode: string; stage: string; amount: number }>;
+    }
+  >();
+
+  for (const u of scoped) {
+    const rawVal: unknown = field === 'sectionCode' ? u.section_code || '未分配标段' : getUnitFieldValue(u, field);
+    const label = rawVal !== null && rawVal !== undefined && String(rawVal).trim() !== '' ? String(rawVal).trim() : '未填写';
+    const cur = bucketMap.get(label) || { label, unitCount: 0, completedCount: 0, estimatedAmount: 0, units: [] };
+    const done = isUnitCompleted(String(u.current_stage), completedStages);
+    cur.unitCount += 1;
+    if (done) cur.completedCount += 1;
+    cur.estimatedAmount = round2(cur.estimatedAmount + toSafeNumber(u.estimated_amount));
+    if (cur.units.length < 20) {
+      cur.units.push({
+        code: String(u.code),
+        name: String(u.name),
+        sectionCode: String(u.section_code || ''),
+        stage: String(u.current_stage || ''),
+        amount: toSafeNumber(u.estimated_amount),
+      });
+    }
+    bucketMap.set(label, cur);
+  }
+
+  const buckets = Array.from(bucketMap.values())
+    .map((b) => ({
+      ...b,
+      completionRate: b.unitCount > 0 ? round2((b.completedCount / b.unitCount) * 100) : 0,
+    }))
+    .sort((a, b) => b.unitCount - a.unitCount);
+
+  const fieldLabel = field.startsWith('extra:')
+    ? settings.unitFields?.find((f) => f.key === field.slice(6))?.label || field.slice(6)
+    : field === 'sectionCode'
+      ? settings.sectionLabel || '标段'
+      : field === 'currentStage'
+        ? '当前阶段'
+        : '所属区域';
+
+  return {
+    field,
+    fieldLabel,
+    totalUnits: scoped.length,
+    availableFields: [
+      { key: 'region', label: '所属区域' },
+      { key: 'currentStage', label: '当前阶段' },
+      { key: 'sectionCode', label: settings.sectionLabel || '标段' },
+      ...(settings.unitFields || []).map((f) => ({ key: `extra:${f.key}`, label: `[自定义] ${f.label}` })),
+    ],
+    buckets,
+    outlineMarkdown: [
+      `# ${proj?.name || '工程项目'} · 按「${fieldLabel}」分类汇报大纲`,
+      `统计单元总数：${scoped.length} 个，分类数量：${buckets.length} 类`,
+      '',
+      ...buckets.map(
+        (b, i) =>
+          `${i + 1}. **${b.label}**：共 ${b.unitCount} 项（已完工 ${b.completedCount} 项，完工率 ${b.completionRate}%，估算造价 ¥${b.estimatedAmount.toLocaleString('zh-CN')}）`,
+      ),
+    ].join('\n'),
+  };
+}
+
 export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): void {
   /** 获取作业单元难度评估评分表（可配置因子，严格标段隔离） */
   app.get('/api/v1/projects/:projectId/planning/difficulty', async (req, reply) => {
@@ -548,51 +695,8 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
     if (q.sectionId && !ctx.rbac.isSectionAllowed(auth.access, q.sectionId)) {
       return reply.code(403).send({ ok: false, code: 'SECTION_FORBIDDEN', msg: '无权访问该标段' });
     }
-
-    const proj = await ctx.db.queryOne<{ settings_json: string }>('SELECT settings_json FROM projects WHERE id = ?', [
-      projectId,
-    ]);
-    const settings = safeJson<ProjectSettings>(proj?.settings_json, {} as ProjectSettings);
-    const factors = settings.planning?.difficultyFactors?.length
-      ? settings.planning.difficultyFactors
-      : createDefaultPlanningConfig().difficultyFactors;
-
-    const allUnits = await ctx.db.query<Record<string, unknown>>(
-      `SELECT u.*, s.code AS section_code, s.name AS section_name
-       FROM work_units u
-       LEFT JOIN sections s ON s.id = u.section_id
-       WHERE u.project_id = ?`,
-      [projectId],
-    );
-    const scoped = allUnits.filter(
-      (u) =>
-        ctx.rbac.isSectionAllowed(auth.access, u.section_id ? String(u.section_id) : null) &&
-        (!q.sectionId || u.section_id === q.sectionId),
-    );
-    const scored = scoreUnitsByFactors(scoped, factors);
-
-    return {
-      ok: true,
-      data: {
-        factors,
-        items: scored.map((s) => ({
-          id: String(s.unit.id),
-          code: String(s.unit.code),
-          name: String(s.unit.name),
-          sectionId: s.unit.section_id ? String(s.unit.section_id) : null,
-          sectionCode: String(s.unit.section_code || ''),
-          sectionName: String(s.unit.section_name || ''),
-          region: String(s.unit.region || ''),
-          currentStage: String(s.unit.current_stage || ''),
-          estimatedAmount: toSafeNumber(s.unit.estimated_amount),
-          plannedStartDate: String(s.unit.planned_start_date || ''),
-          plannedEndDate: String(s.unit.planned_end_date || ''),
-          difficultyScore: s.score,
-          difficultyLevel: s.level,
-          breakdown: s.breakdown,
-        })),
-      },
-    };
+    const data = await computePlanningDifficulty(ctx, projectId, auth.access, q.sectionId);
+    return { ok: true, data };
   });
 
   /** 生成滚动计划或工序基准计划（含许可自动解冻检测与插件化天气顺延） */
@@ -1003,101 +1107,11 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
     if (q.sectionId && !ctx.rbac.isSectionAllowed(auth.access, q.sectionId)) {
       return reply.code(403).send({ ok: false, code: 'SECTION_FORBIDDEN', msg: '无权访问该标段' });
     }
-    const field = String(q.field || 'region').trim();
-    const proj = await ctx.db.queryOne<{ name: string; settings_json: string }>(
-      'SELECT name, settings_json FROM projects WHERE id = ?',
-      [projectId],
-    );
-    const settings = safeJson<ProjectSettings>(proj?.settings_json, {} as ProjectSettings);
-    const completedStages = settings.stageConfig?.completedStages || ['已完工', '已验收', '已竣工', '已结算'];
-
-    const units = await ctx.db.query<Record<string, unknown>>(
-      `SELECT u.*, s.code AS section_code, s.name AS section_name
-       FROM work_units u
-       LEFT JOIN sections s ON s.id = u.section_id
-       WHERE u.project_id = ?`,
-      [projectId],
-    );
-    const scoped = units.filter(
-      (u) =>
-        ctx.rbac.isSectionAllowed(auth.access, u.section_id ? String(u.section_id) : null) &&
-        (!q.sectionId || u.section_id === q.sectionId),
-    );
-
-    const bucketMap = new Map<
-      string,
-      {
-        label: string;
-        unitCount: number;
-        completedCount: number;
-        estimatedAmount: number;
-        units: Array<{ code: string; name: string; sectionCode: string; stage: string; amount: number }>;
-      }
-    >();
-
-    for (const u of scoped) {
-      let rawVal: unknown = '';
-      if (field === 'sectionCode') rawVal = u.section_code || '未分配标段';
-      else rawVal = getUnitFieldValue(u, field);
-      const label = rawVal !== null && rawVal !== undefined && String(rawVal).trim() !== '' ? String(rawVal).trim() : '未填写';
-      const cur = bucketMap.get(label) || { label, unitCount: 0, completedCount: 0, estimatedAmount: 0, units: [] };
-      const done = isUnitCompleted(String(u.current_stage), completedStages);
-      cur.unitCount += 1;
-      if (done) cur.completedCount += 1;
-      cur.estimatedAmount = round2(cur.estimatedAmount + toSafeNumber(u.estimated_amount));
-      if (cur.units.length < 20) {
-        cur.units.push({
-          code: String(u.code),
-          name: String(u.name),
-          sectionCode: String(u.section_code || ''),
-          stage: String(u.current_stage || ''),
-          amount: toSafeNumber(u.estimated_amount),
-        });
-      }
-      bucketMap.set(label, cur);
-    }
-
-    const buckets = Array.from(bucketMap.values())
-      .map((b) => ({
-        ...b,
-        completionRate: b.unitCount > 0 ? round2((b.completedCount / b.unitCount) * 100) : 0,
-      }))
-      .sort((a, b) => b.unitCount - a.unitCount);
-
-    const fieldLabel = field.startsWith('extra:')
-      ? settings.unitFields?.find((f) => f.key === field.slice(6))?.label || field.slice(6)
-      : field === 'sectionCode'
-        ? settings.sectionLabel || '标段'
-        : field === 'currentStage'
-          ? '当前阶段'
-          : '所属区域';
-
-    const outlineMarkdown = [
-      `# ${proj?.name || '工程项目'} · 按「${fieldLabel}」分类汇报大纲`,
-      `统计单元总数：${scoped.length} 个，分类数量：${buckets.length} 类`,
-      '',
-      ...buckets.map(
-        (b, i) =>
-          `${i + 1}. **${b.label}**：共 ${b.unitCount} 项（已完工 ${b.completedCount} 项，完工率 ${b.completionRate}%，估算造价 ¥${b.estimatedAmount.toLocaleString('zh-CN')}）`,
-      ),
-    ].join('\n');
-
-    return {
-      ok: true,
-      data: {
-        field,
-        fieldLabel,
-        totalUnits: scoped.length,
-        availableFields: [
-          { key: 'region', label: '所属区域' },
-          { key: 'currentStage', label: '当前阶段' },
-          { key: 'sectionCode', label: settings.sectionLabel || '标段' },
-          ...(settings.unitFields || []).map((f) => ({ key: `extra:${f.key}`, label: `[自定义] ${f.label}` })),
-        ],
-        buckets,
-        outlineMarkdown,
-      },
-    };
+    const data = await computePlanningClassify(ctx, projectId, auth.access, {
+      field: q.field,
+      sectionId: q.sectionId,
+    });
+    return { ok: true, data };
   });
 
   /** 获取序时进度三轨对比数据 */

@@ -804,4 +804,9 @@ export async function runMigrations(db: DbClient): Promise<void> {
   await ensureColumn(db, 'plan_items', 'actual_pct', `REAL NOT NULL DEFAULT 0`);
   await ensureColumn(db, 'plan_items', 'readiness_json', `TEXT NOT NULL DEFAULT '{}'`);
   await ensureColumn(db, 'plan_items', 'assignee', `TEXT NOT NULL DEFAULT ''`);
+
+  // v0.8.0 开放 Agent API 客户端版本观测增量列（SQLite / PostgreSQL 双驱动幂等兼容）
+  await ensureColumn(db, 'api_access_logs', 'client_version', `TEXT NOT NULL DEFAULT ''`);
+  await ensureColumn(db, 'api_access_logs', 'version_status', `TEXT NOT NULL DEFAULT 'unknown'`);
+  await ensureColumn(db, 'api_access_logs', 'is_deprecated', `INTEGER NOT NULL DEFAULT 0`);
 }

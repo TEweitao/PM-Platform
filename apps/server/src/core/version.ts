@@ -1,0 +1,114 @@
+/**
+ * @module server/core/version
+ * @description 平台与外部 Agent API 单轨版本单一事实源（SSOT）。
+ * 开源版不设立独立 Agent API 版本号，全量版本标识均读取仓库根 package.json 主版本号。
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+function readRootPackageVersion(): string {
+  const candidates = [
+    path.resolve(__dirname, '../../../../package.json'),
+    path.resolve(process.cwd(), 'package.json'),
+    path.resolve(process.cwd(), '../../package.json'),
+  ];
+  for (const p of candidates) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const pkg = JSON.parse(fs.readFileSync(p, 'utf8')) as { name?: string; version?: string };
+      if (pkg.version && (!pkg.name || pkg.name === 'pm-platform')) {
+        return String(pkg.version).trim();
+      }
+    } catch {
+      // 忽略单个候选路径读取异常
+    }
+  }
+  return '0.8.1';
+}
+
+/** 平台主版本（单一事实源，同时作为 X-Platform-Version 与 X-Agent-API-Version） */
+export const PLATFORM_VERSION = readRootPackageVersion();
+
+/** URL 前缀主版本号（对应 /api/agent/v1） */
+export const AGENT_API_MAJOR = 1;
+
+/** 当前版本发布日期 */
+export const RELEASE_DATE = '2027-01-01';
+
+/** 最近 3 个版本变更摘要（供 /api/agent/v1/manifest 返回） */
+export const RECENT_CHANGES: Array<{ version: string; date: string; summary: string }> = [
+  {
+    version: '0.8.1',
+    date: '2027-01-01',
+    summary: '第三方外部 Agent 真实 HTTP 黑盒联调修复：兼容空请求体携带 Content-Type: application/json 的 DELETE/POST 请求，并将非法 JSON 解析错误统一收敛为 400 VALIDATION_FAILED 信封。',
+  },
+  {
+    version: '0.8.0',
+    date: '2027-01-01',
+    summary: '开放 Agent API 六大能力域 SSOT 注册表、版本头与 schemaHash 探测、严格参数校验、双源 CDC 增量同步、严格码点游标、天气三态高可用状态机与管理后台预览/版本观测升级。',
+  },
+  {
+    version: '0.7.0',
+    date: '2026-12-31',
+    summary: '新增跨表集合聚合引擎（三口径与共现诊断）、只读分析/导出 POST 白名单、GET /api/agent/v1/docs 动态文档与全站深色主题。',
+  },
+];
+
+export type VersionStatus = 'current' | 'outdated' | 'unknown' | 'major_mismatch';
+
+/** 解析 SemVer 字符串（忽略前导 v/V 与预发布后缀） */
+export function parseSemver(raw: string | null | undefined): [number, number, number] | null {
+  if (!raw) return null;
+  const cleaned = String(raw).trim().replace(/^v/i, '').split('-')[0];
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(cleaned);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+/** 比较两个 SemVer 版本：a < b 返回 -1，a > b 返回 1，相等返回 0；非法返回 null */
+export function compareSemver(a: string, b: string): -1 | 0 | 1 | null {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return null;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] < pb[i]) return -1;
+    if (pa[i] > pb[i]) return 1;
+  }
+  return 0;
+}
+
+/** 评估客户端声明版本（X-Agent-Client-Version）状态 */
+export function classifyClientVersion(
+  clientVersion: string | null | undefined,
+  serverVersion: string = PLATFORM_VERSION,
+): VersionStatus {
+  const raw = String(clientVersion || '').trim();
+  if (!raw) return 'unknown';
+  const pc = parseSemver(raw);
+  const ps = parseSemver(serverVersion);
+  if (!pc || !ps) return 'unknown';
+  if (pc[0] !== ps[0]) return 'major_mismatch';
+  const cmp = compareSemver(raw, serverVersion);
+  if (cmp === null) return 'unknown';
+  return cmp < 0 ? 'outdated' : 'current';
+}
+
+/** 获取公开版本信息负载（供 GET /api/version 返回） */
+export function getPublicVersionInfo() {
+  return {
+    platformVersion: PLATFORM_VERSION,
+    agentApiVersion: PLATFORM_VERSION,
+    agentApiMajor: AGENT_API_MAJOR,
+    releaseDate: RELEASE_DATE,
+    versionPolicy: 'single-track-follows-platform',
+    subVersions: {
+      schemaRegistry: '6-domain',
+    },
+    companionSystems: {},
+  };
+}

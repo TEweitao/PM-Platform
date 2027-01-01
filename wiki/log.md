@@ -1,5 +1,15 @@
 # PM-Platform 开发与知识演进日志 (Append-Only)
 
+## [2027-01-01] fix | 发布 v0.8.1（第三方外部 Agent 真实 HTTP 黑盒联调修复）
+- 通过独立 `fetch()` 脚本在隔离端口 `3019` 对 `DEMO-2026-01` 示例项目完成全 6 域 33 组真实 HTTP 黑盒端到端联调。
+- 发现并修复 Fastify 5 对无 body 但携带 `Content-Type: application/json` 的 `DELETE`/`POST` 直接在鉴权前抛 `400 FST_ERR_CTP_EMPTY_JSON_BODY` 且绕过统一错误信封的问题（`apps/server/src/app.ts`）；补充 `agent-api.test.ts` Test 9 回归覆盖。
+
+## [2027-01-01] feat | 发布 v0.8.0（开放外部 Agent API 六大域 SSOT 升级与可靠性避坑加固）
+- 按《开源版Agent_API_v1.8.4_架构与接口设计规范.md》并结合开源版通用性约束（方案 A，不设独立 API 版本号，单轨跟随主版本升至 `0.8.0`）完成全面升级。
+- 新增 `packages/shared/src/agent-utils.ts`（占位问题清洗、富文本数组解包并保留 `link` 对象、严格 ASCII 码点比较、审计动作归一化、`onlyMode` 双向别名归一化）、`apps/server/src/core/version.ts`（单轨版本 SSOT）与 `apps/server/src/modules/agent-docs.ts`（6 大能力域唯一端点注册表、`schemaHash`、`manifest` 与严格权限裁剪 `/docs`）。
+- 升级 `weather.ts` 为三态高可用状态机（Open-Meteo 重试 → `wttr.in` 备源 → 72h 陈旧缓存 → 无缓存全失败 + 30s 冷却 + SingleFlight）；升级 `unit-analytics.ts` 支持 `boq-catalog` 名称优先与标段覆盖/数量分离、严格参数校验、热路径预分类缓存及通用台账分析；升级 `agent-api.ts` 覆盖全部 6 大域端点、双源 CDC、严格码点复合游标、一图一档仅取最新生效计划及后台 `POST /agent-docs/preview`。
+- 同步升级 `api_access_logs` 版本观测增量列（SQLite/PG 双驱动幂等兼容）及 `ProjectAdminView.vue` SSOT 预览与版本告警 UI；新增 `apps/server/test/agent-api.test.ts` 全量验收套件。
+
 ## [2026-12-31] feat | 发布 v0.7.0（AI 护栏加固、跨表分析导出、外部 API 自描述与深色主题）
 - 新增 `apps/server/src/modules/unit-analytics.ts`（`serializeToolOutput` 安全 JSON 预算裁剪、`buildCsvWithBom`、`listBoqCatalog`、`analyzeUnitsByBoq` 三口径与共现诊断）。
 - AI 助手升级至 15 只读 + 11 草稿工具（新增 `list_boq_catalog`/`analyze_units_by_boq`/`export_dataset_csv`），支持旁路 CSV 导出与归档；加固 `maxToolRounds` 兜底总结与裸 `<tool_call>` 清洗。

@@ -883,11 +883,16 @@ export interface ApiKeyRecord {
 
 /** 开放 API 调用监控汇总与流水 */
 export interface ApiStatsSummary {
+  platformVersion?: string;
   todayCalls: number;
   total7dCalls: number;
   successRate: number;
   avgDurationMs: number;
   activeKeys: number;
+  outdatedCalls?: number;
+  deprecatedCalls?: number;
+  outdatedAgentCount?: number;
+  clientVersions?: Array<{ version: string; status: string; count: number }>;
   dailyTrend: Array<{ date: string; count: number }>;
   moduleShare: Array<{ module: string; count: number }>;
   logs: Array<{
@@ -900,6 +905,9 @@ export interface ApiStatsSummary {
     statusCode: number;
     durationMs: number;
     traceId: string;
+    clientVersion?: string;
+    versionStatus?: string;
+    isDeprecated?: boolean;
     createdAt: string;
   }>;
 }
@@ -910,6 +918,8 @@ export interface UnitElectronicDossier {
   project: { id: string; code: string; name: string };
   unit: Record<string, unknown>;
   section: Record<string, unknown> | null;
+  planBaseline?: Record<string, unknown> | null;
+  boqCategorySubtotals?: Array<{ category: string; itemCount: number; amount: number }>;
   progressHistory: Array<Record<string, unknown>>;
   boqQuantities: Array<Record<string, unknown>>;
   drawings: Array<Record<string, unknown>>;

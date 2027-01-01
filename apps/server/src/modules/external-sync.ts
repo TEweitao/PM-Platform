@@ -8,7 +8,7 @@
 
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import type { ExternalSyncConnectorRecord, ExternalSyncLogRecord, ExternalSyncTarget } from '@pmp/shared';
+import { unwrapRecordFields, unwrapRichTextValue, type ExternalSyncConnectorRecord, type ExternalSyncLogRecord, type ExternalSyncTarget } from '@pmp/shared';
 import { nowTimestamp } from '../db/client.js';
 import { requireProjectModule, writeAuditLog, type AppContext } from '../core/context.js';
 import { decryptText, encryptText, maskSecret } from '../core/crypto.js';
@@ -69,13 +69,14 @@ function rowToLog(r: Record<string, unknown>): ExternalSyncLogRecord {
 
 function pickMapped(row: Record<string, unknown>, headerMap: Record<string, string>, targetKey: string): string {
   const mappedCol = headerMap[targetKey];
-  if (mappedCol && row[mappedCol] !== undefined && row[mappedCol] !== null) {
-    return String(row[mappedCol]).trim();
+  const raw = mappedCol && row[mappedCol] !== undefined && row[mappedCol] !== null ? row[mappedCol] : row[targetKey];
+  if (raw === undefined || raw === null) return '';
+  const unwrapped = unwrapRichTextValue(raw);
+  if (unwrapped && typeof unwrapped === 'object' && 'link' in (unwrapped as Record<string, unknown>)) {
+    const obj = unwrapped as { text?: string; link?: string };
+    return String(obj.link || obj.text || '').trim();
   }
-  if (row[targetKey] !== undefined && row[targetKey] !== null) {
-    return String(row[targetKey]).trim();
-  }
-  return '';
+  return String(unwrapped).trim();
 }
 
 /**
@@ -143,7 +144,8 @@ export async function executeSyncConnector(
     const now = nowTimestamp();
     const operatorId = opts.operatorId || 'external_sync';
 
-    for (const src of sourceRows) {
+    for (const rawSrc of sourceRows) {
+      const src = unwrapRecordFields(rawSrc);
       if (connector.syncTarget === 'unit_progress') {
         const unitCode = pickMapped(src, connector.headerMap, 'unitCode');
         const stage = pickMapped(src, connector.headerMap, 'stage');

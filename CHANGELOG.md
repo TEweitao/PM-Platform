@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.1] - 2027-01-01
+
+基于真实第三方外部 Agent HTTP 黑盒端到端联调（`DEMO-2026-01` 全 6 域 33 组用例）发现并修复客户端请求体解析兼容性问题。
+
+### Fixed
+- **兼容空 body 携带 `Content-Type: application/json` 的 `DELETE`/`POST` 请求**（`apps/server/src/app.ts`）：覆盖 Fastify 默认 JSON 解析器，避免统一附带 JSON 请求头的第三方 HTTP 客户端在调用无 body 端点时被鉴权前拦截为 `400 FST_ERR_CTP_EMPTY_JSON_BODY`；非空非法 JSON 统一返回 `{ ok: false, code: 'VALIDATION_FAILED', msg, message }` 信封。
+- **补充回归单测**（`apps/server/test/agent-api.test.ts` Test 9）：验证空 body `DELETE` + `application/json` 正常穿透至鉴权层、非法 JSON 统一返回标准 400 错误信封。
+- **修复全局异常处理器注册顺序**（`apps/server/src/app.ts`）：将 `app.setErrorHandler(...)` 提前至全部插件与路由注册之前，确保 JSON 解析异常同样返回 `{ ok: false, code, msg, message }`。
+
+### Verified
+- `npm run typecheck`、`npm run build`、`npm test`：**43/43 PASS**（`platform.test.ts` 34/34 含 Test 16 零硬编码扫描、`agent-api.test.ts` 9/9）。
+- 第三方外部 Agent 纯 HTTP 黑盒端到端联调（`http://127.0.0.1:3019`，`DEMO-2026-01` 全 6 域 33 组用例，含空 body `DELETE` 带 `Content-Type: application/json`）：**33/33 PASS**（`todayCalls=87, outdated=1, deprecated=12` 准确入库回显）。
+
+## [v0.8.0] - 2027-01-01
+
+按外部 Agent API 架构设计规范（方案 A：开源通用命名 + 单轨跟随平台主版本）全面升级开放 Agent API、可靠性避坑机制、管理后台 SSOT 预览与版本观测看板。
+
+### Added
+- **单轨版本治理与六大能力域 SSOT 注册表**：
+  - 新增 `apps/server/src/core/version.ts`（统一从根 `package.json` 读取 `PLATFORM_VERSION` 作为单轨版本源，不设立独立 API 版本号）；
+  - 新增 `GET /api/version`（免鉴权版本探测）与 `GET /api/agent/v1/manifest`（鉴权轻量清单与 `schemaHash` 指纹）；
+  - 新增 `apps/server/src/modules/agent-docs.ts` 收敛 **6 大正交能力域**（`meta` / `analytics` / `insights` / `execution` / `assets` / `jobs`）与 `core` / `legacy` 分层，统一驱动 `/manifest`、`/docs`、后台 `/agent-docs/preview` 与双向路由防漂移单测；
+  - 全局 `onSend` hook 为 `/api/version` 与全部 `/api/agent/v1/*`（含 401/403/CSV/二进制）注入 4 个版本头、非阻断 `X-Agent-Upgrade-Available`、废弃端点的 `Deprecation` / `X-Agent-Replaced-By` 及 `Access-Control-Expose-Headers`。
+- **补齐六大能力域核心端点（通用命名，严守多项目 + 标段双重隔离）**：
+  - `meta`：`GET /meta/context`、`GET /meta/manual`；
+  - `analytics`：`GET /analytics/boq-catalog`（默认名称优先匹配、`includeSpec`、`bySection`/`bySectionQty` 分离）、`GET /analytics/units`（`stageGroup`、`hasIssue`、`withDrawings`、`fieldFilters`）、`GET/POST /analytics/ledger`、`POST /analytics/export`（严格顶层白名单校验 CSV/JSON 导出）；
+  - `insights`：`GET /insights/alerts`（单标段 `health` 优雅降级 `skipped: true`）、`GET /insights/brief`、`POST /insights/brief/submit`（物理禁止 `weatherOnly` 等全局天气覆写）；
+  - `execution`：`GET /sync/changes`（双源 CDC：`audit_logs` 主源 + `table_snapshot` 兜底去重）、`GET/POST/PATCH /plan/items`、进度/工程量/影像增删、`GET/POST/PATCH/PUT /ledgers/:resourceType`、`settlement/estimate` & `verify` & `months/:id`、`changes` 列表/汇总/详情/测算/提交/审批；
+  - `assets`：`POST /assets/upload`、`GET /assets/templates`、`POST /assets/templates/resolve`（纯计算只读 POST 白名单）、`GET /assets/verify/:code`、`GET /assets/:token`；
+  - `jobs`：`GET /jobs`、`POST /jobs/run`（5 类白名单受控作业）。
+- **共享清洗与解包工具**（`packages/shared/src/agent-utils.ts`）：新增 `isPlaceholderIssue`/`cleanIssueText`、`unwrapRichTextValue`/`unwrapRecordFields`（保留 `link` 对象）、`compareCodepoint`、`normalizeAuditAction` 与 `normalizeOnlyMode`（双向兼容 `within_categories`↔`same_category`、`ignore_aux`↔`ignore_auxiliary`）。
+- **客户端版本观测与后台 SSOT 预览**：
+  - `api_access_logs` 经 `ensureColumn` 幂等补齐 `client_version`、`version_status`、`is_deprecated`（兼容 SQLite / PostgreSQL）；
+  - 新增 `POST /api/v1/projects/:projectId/agent-docs/preview`，`ProjectAdminView.vue` 移除硬编码端点副本并新增版本基线与旧版/废弃调用告警统计（API Key 明文仅在浏览器本地内存替换占位符）。
+- **全量自动化验收测试**（`apps/server/test/agent-api.test.ts`）：覆盖双向路由防漂移、4 响应头与升级提示、权限裁剪与物理熔断、严校验与口径、富文本解包与生效计划、混合大小写码点游标、CDC 审计与兜底及天气三态状态机。
+
+### Changed & Fixed
+- **天气适配器升级为三态高可用状态机**（`apps/server/src/modules/weather.ts`）：维持默认关闭零外发；启用时走 Open-Meteo（3.5s + 重试 1 次）→ `wttr.in`（3.0s）→ 72h 历史成功缓存回退（`stale: true, degraded: true`）→ 无缓存全失败（`available: false, degraded: true, days: [], today: null` + 30s 负向冷却）与 SingleFlight 防穿透。
+- **审计写入与一图一档可靠性加固**：`writeAuditLog` 统一 `await` 写入北京时间 ISO-8601 字符串与规范动作枚举，失败打日志不阻断；所有 Agent 写操作补齐审计留痕；`buildUnitDossier` 仅挂载最新 `active` 批次计划并清洗占位问题；`GET /api/agent/v1/units` 改用 `(updatedAtMs, recordId)` 严格 ASCII 码点复合游标分页。
+- **统一错误体契约**：全部错误响应同时返回 `msg` 与 `message`；`fieldFilters` 与 `/analytics/export` 非法参数一律返回 `400 VALIDATION_FAILED`，杜绝静默退化为全量。
+- **分析引擎热路径优化**：`unit-analytics.ts` 在循环外预分类清单字典缓存，减少重复规则判定。
+- **只读 `/docs` 精确裁剪**：只读密钥生成的接入文档导言不含「写入」，`execution` 标题渲染为「工程执行与台账查询」，全文不包含 `POST /api/agent/v1/jobs/run` 及任何写示例。
+
+### Verified
+- **自动化测试与构建门禁全绿**：`npm run typecheck`、`npm run build`、`npm test`（`platform.test.ts` 34/34 含 Test 16 零硬编码扫描、`agent-api.test.ts` 8/8，合计 **42/42 PASS**）。
+- **隔离实例端到端浏览器可视化验收通过（`http://127.0.0.1:3018`，0 console/page error，0 HTTP ≥400，43 条请求）**：完成 `/setup` 初始化、生成 `DEMO-2026-01`、「项目设置 → 开放 API」版本基线 `v0.8.0` 与告警标签核验、颁发只读密钥并成功一键复制服务端 SSOT 接入文档（`v0.8.0 / 38 端点`），深色模式 `961x917` 与 `1440x900` 对比度与溢出核验通过。
+
 ## [v0.7.0] - 2026-12-31
 
 全面加固内置 AI Agent、开放外部 Agent API、多会话防竞态同步与全站深色主题体系。

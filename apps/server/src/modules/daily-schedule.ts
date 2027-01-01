@@ -7,6 +7,8 @@ import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import {
   calcRatePercent,
+  cleanIssueText,
+  isPlaceholderIssue,
   isUnitCompleted,
   type DailyBriefPreview,
   type DailyReportRecord,
@@ -135,7 +137,15 @@ export async function buildDailyBriefPreview(
   const reportedSecIds = new Set(sectionReports.map((r) => r.sectionId).filter(Boolean));
   const missingSections = visibleSections.filter((s) => !reportedSecIds.has(s.id));
 
-  const visibleIssues = issueRows.filter((r) => secAllowed(r.section_id ? String(r.section_id) : null)).map(rowToUnitIssue);
+  const visibleIssues = issueRows
+    .filter((r) => secAllowed(r.section_id ? String(r.section_id) : null))
+    .map(rowToUnitIssue)
+    .map((iss) => ({
+      ...iss,
+      title: cleanIssueText(iss.title),
+      description: cleanIssueText(iss.description),
+    }))
+    .filter((iss) => !isPlaceholderIssue(iss.title));
   const openIssues = visibleIssues.filter((i) => i.status !== '已闭环');
   const todayNewIssues = visibleIssues.filter((i) => i.createdAt.slice(0, 10) === targetDate).length;
 

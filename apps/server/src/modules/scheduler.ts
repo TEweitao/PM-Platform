@@ -32,7 +32,7 @@ function safeJsonParse<T>(raw: unknown, fallback: T): T {
   return fallback;
 }
 
-function rowToTask(r: Record<string, unknown>): ScheduledTaskRecord {
+export function rowToTask(r: Record<string, unknown>): ScheduledTaskRecord {
   return {
     id: String(r.id),
     projectId: String(r.project_id),

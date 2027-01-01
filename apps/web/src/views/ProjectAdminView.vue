@@ -398,57 +398,21 @@ async function issueApiKey() {
   }
 }
 
-function buildAgentIntegrationDoc(k: ApiKeyRecord, plainKey?: string): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://<your-host>';
-  const keyText = plainKey || '<YOUR_API_KEY>';
-  const isWrite = k.permissionMode === 'write';
-  const scopeText = k.sectionScopes.includes('ALL') ? '全标段' : k.sectionScopes.join(', ');
-  return [
-    `# PM-Platform 外部 Agent API 接入指南（${k.name}）`,
-    '',
-    `- **服务地址 (Base URL)**: \`${origin}\``,
-    `- **API Key**: \`${keyText}\``,
-    `- **认证请求头**: \`X-API-Key: ${keyText}\`（或 \`Authorization: Bearer ${keyText}\`）`,
-    `- **权限模式**: \`${k.permissionMode}\`（${isWrite ? '可读写' : '只读 + 只读分析/导出 POST 白名单'}）`,
-    `- **授权标段范围**: ${scopeText}`,
-    `- **频率限制**: ${k.rateLimitPerMin} 次/分钟`,
-    `- **过期时间**: ${k.expiresAt || '永久有效'}`,
-    '',
-    '## 1. 自描述规范拉取（推荐启动时调用）',
-    '',
-    '```bash',
-    `curl -H "X-API-Key: ${keyText}" "${origin}/api/agent/v1/docs?format=markdown"`,
-    '```',
-    '',
-    '## 2. 常用只读查询与跨表分析接口',
-    '',
-    '- `GET /api/agent/v1/overview` — 项目总览与预警汇总',
-    '- `GET /api/agent/v1/units?limit=50&cursor=` — 作业单元游标分页列表',
-    '- `GET /api/agent/v1/boq?keyword=&limit=100` — 工程量清单字典',
-    '- `POST /api/agent/v1/analytics/units` — 跨表集合统计（支持 `includeAny`/`includeAll`/`exclude`/`only`/`onlyMode`/`groupBy` 与共现项诊断）',
-    '- `POST /api/agent/v1/export/units.csv` — 按条件导出 UTF-8 BOM CSV',
-    '- `GET /api/agent/v1/export/unit-dossier/:code` — 导出单个作业单元电子档案',
-    ...(isWrite
-      ? [
-          '',
-          '## 3. 写入接口（仅限读写密钥）',
-          '- `POST /api/agent/v1/units/progress` — 推进作业单元阶段',
-          '- `POST /api/agent/v1/ledgers/:resourceType` — 新增台账记录',
-        ]
-      : [
-          '',
-          '> 只读密钥调用上述分析/导出 POST 白名单外的所有写/删接口均返回 `403 FORBIDDEN_METHOD`。',
-        ]),
-    '',
-    '## 4. 跨表集合统计调用示例',
-    '',
-    '```bash',
-    `curl -X POST "${origin}/api/agent/v1/analytics/units" \\`,
-    `  -H "X-API-Key: ${keyText}" \\`,
-    '  -H "Content-Type: application/json" \\',
-    '  -d \'{"completedOnly":true,"includeAny":["清单项关键字"],"groupBy":["sectionCode"]}\'',
-    '```',
-  ].join('\n');
+async function copyAgentIntegrationDoc(k: ApiKeyRecord, plainKey?: string) {
+  try {
+    const res = await apiRequest<{ platformVersion: string; schemaHash: string; endpointCount: number; markdown: string }>(
+      `/api/v1/projects/${projectId.value}/agent-docs/preview`,
+      {
+        method: 'POST',
+        body: { keyId: k.id },
+      },
+    );
+    // API Key 明文仅允许在浏览器本地内存替换占位符，绝不回传服务端
+    const finalMd = plainKey ? res.markdown.replaceAll('<YOUR_API_KEY>', plainKey) : res.markdown;
+    await copyText(finalMd, ` Agent 接入文档 (v${res.platformVersion} / ${res.endpointCount} 端点)`);
+  } catch (err) {
+    store.toast((err as Error).message, 'err');
+  }
 }
 
 async function copyText(text: string, label: string) {
@@ -911,6 +875,23 @@ async function addClause() {
 
     <!-- 3.5 开放 API Key 与调用监控 -->
     <div v-else-if="activeTab === 'api'" style="display: grid; gap: 14px">
+      <div v-if="apiStats" class="card" style="background: var(--fill-2); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 14px">
+        <div style="font-size: 13px">
+          <strong>开放 Agent API 单轨版本基线：</strong>
+          <code>v{{ apiStats.platformVersion || '—' }}</code>
+          <span style="color: var(--muted); margin-left: 8px">（URL 前缀 <code>/api/agent/v1</code>，文档与清单均由服务端 SSOT 注册表动态生成）</span>
+        </div>
+        <div v-if="(apiStats.outdatedCalls || 0) > 0 || (apiStats.deprecatedCalls || 0) > 0" style="display: flex; gap: 6px; flex-wrap: wrap">
+          <span v-if="(apiStats.outdatedCalls || 0) > 0" class="tag tag-warn">
+            旧版客户端调用 {{ apiStats.outdatedCalls }} 次（{{ apiStats.outdatedAgentCount || 0 }} 个 Agent）
+          </span>
+          <span v-if="(apiStats.deprecatedCalls || 0) > 0" class="tag tag-warn">
+            历史兼容端点调用 {{ apiStats.deprecatedCalls }} 次
+          </span>
+        </div>
+        <span v-else class="tag tag-ok">无旧版/废弃调用告警</span>
+      </div>
+
       <div v-if="apiStats" class="grid-12" style="gap: 10px">
         <div class="card col-3" style="background: var(--fill-2)"><div style="font-size:12px;color:var(--muted)">今日调用</div><div class="kpi-value" style="font-size:22px;font-weight:700">{{ apiStats.todayCalls }}</div></div>
         <div class="card col-3" style="background: var(--fill-2)"><div style="font-size:12px;color:var(--muted)">近 7 日调用</div><div class="kpi-value" style="font-size:22px;font-weight:700">{{ apiStats.total7dCalls }}</div></div>
@@ -926,7 +907,7 @@ async function addClause() {
           <button
             v-if="newlyCreatedKeyRecord"
             class="btn btn-sm"
-            @click="copyText(buildAgentIntegrationDoc(newlyCreatedKeyRecord, newlyCreatedKey), ' Agent 接入文档 (Markdown)')"
+            @click="copyAgentIntegrationDoc(newlyCreatedKeyRecord, newlyCreatedKey)"
           >
             一键复制 Agent 接入文档 (Markdown)
           </button>
@@ -970,7 +951,7 @@ async function addClause() {
               <td class="num">{{ k.rateLimitPerMin }}/分</td>
               <td><span class="tag" :class="k.enabled ? 'tag-ok' : ''">{{ k.enabled ? '启用' : '停用' }}</span></td>
               <td style="display: flex; gap: 6px">
-                <button class="btn btn-sm" @click="copyText(buildAgentIntegrationDoc(k), '接入文档')">复制接入文档</button>
+                <button class="btn btn-sm" @click="copyAgentIntegrationDoc(k)">复制接入文档</button>
                 <button class="btn btn-sm" @click="toggleApiKey(k)">{{ k.enabled ? '停用' : '启用' }}</button>
                 <button class="btn btn-sm btn-danger" @click="deleteApiKey(k.id)">删</button>
               </td>
@@ -981,13 +962,18 @@ async function addClause() {
 
       <div v-if="apiStats?.logs.length" class="table-wrap" style="max-height: 240px">
         <table class="data-table">
-          <thead><tr><th>时间</th><th>密钥</th><th>方法</th><th>路径</th><th>状态</th><th>耗时</th></tr></thead>
+          <thead><tr><th>时间</th><th>密钥</th><th>方法</th><th>路径</th><th>客户端版本</th><th>状态</th><th>耗时</th></tr></thead>
           <tbody>
             <tr v-for="lg in apiStats.logs.slice(0, 50)" :key="lg.id">
               <td class="num">{{ lg.createdAt }}</td>
               <td>{{ lg.agentLabel }}</td>
               <td><code>{{ lg.method }}</code></td>
-              <td><code>{{ lg.path }}</code></td>
+              <td><code>{{ lg.path }}</code><span v-if="lg.isDeprecated" class="tag tag-warn" style="margin-left: 4px">legacy</span></td>
+              <td>
+                <code v-if="lg.clientVersion">{{ lg.clientVersion }}</code>
+                <span v-else style="color: var(--muted)">未声明</span>
+                <span v-if="lg.versionStatus === 'outdated' || lg.versionStatus === 'major_mismatch'" class="tag tag-warn" style="margin-left: 4px">{{ lg.versionStatus }}</span>
+              </td>
               <td><span class="tag" :class="lg.statusCode < 400 ? 'tag-ok' : 'tag-err'">{{ lg.statusCode }}</span></td>
               <td class="num">{{ lg.durationMs }}ms</td>
             </tr>

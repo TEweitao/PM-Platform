@@ -2,22 +2,22 @@
 
 > 零外部依赖开箱即用 · 三层精细权限与标段隔离 · 文档签章 2.0 · 通用施工规划 · 10 类正交驾驶舱 · 开放 Agent API · 全站深色主题 · Docker 一键独立部署
 
-[![Version: v0.7.0](https://img.shields.io/badge/Version-v0.7.0-orange.svg)](CHANGELOG.md)
+[![Version: v0.8.1](https://img.shields.io/badge/Version-v0.8.1-orange.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22%20(推荐%2024%2B)-339933.svg)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x%20Monorepo-3178C6.svg)](tsconfig.base.json)
 
 PM-Platform 是一套前后端同源一体、完全解耦的通用型工程项目管理平台。无论是市政、房建、机电、信息化改造还是多标段代建工程，均可在空白状态下直接新建项目并自定义作业单元称呼、属性字段与工程量清单（BOQ）结构，结合可编排驾驶舱与 Agent 辅助能力实现工程全生命周期数字化管控。
 
-## 当前版本说明（v0.7.0）
+## 当前版本说明（v0.8.1）
 
-**v0.7.0** 在 `v0.6.1` 基础上全面加固内置 AI Agent、开放外部 Agent API、多会话防竞态同步与全站深色主题体系：
+**v0.8.1** 基于第三方外部 Agent 真实 HTTP 黑盒联调修复空 body `DELETE`/`POST` 携带 `Content-Type: application/json` 的兼容问题；**v0.8.0** 全面升级开放外部 Agent API（单轨跟随主版本，六大正交能力域 SSOT 注册表、版本头与 `schemaHash` 探测、严格参数校验、双源 CDC 增量同步、严格码点游标、天气三态高可用状态机及管理后台 SSOT 预览与版本观测）：
 
-| 维度 | v0.7.0 已交付能力 | 说明 |
+| 维度 | v0.8.1 已交付能力 | 说明 |
 |---|---|---|
-| **底座、权限与生态** | SQLite/PG 双驱动（**41 张表**）、三层精细权限、开放 `/api/agent/v1/*`（含**只读分析/导出 POST 白名单 + `GET /api/agent/v1/docs` 自描述规范**）、外部云表格/Webhook 同步、零硬编码门禁 | Token AES-256-GCM 加密 + SSRF 防护 + 标段隔离 + 一键复制接入文档 |
-| **工程业务与施工规划** | 动态单元/BOQ、一图一档、照片水印、月结核验、文档签章 2.0、AI 规划师 + WBS 横道图 + 7 套内置 Skill 存档与恢复 + 显性参数配置 + 通用就绪检查 | 支持 CPM 关键路径、流水施工、并行批排、倒排拉动 4 法 |
-| **协同、智能化与体验** | 10 类正交驾驶舱 + PWA、定时任务调度、日报卡点、内置手册与反馈工单、**AI 助手（15 只读 + 11 草稿，跨表集合统计 + 共现诊断 + CSV/TSV 导出 + 防泄漏兜底）**、**全站深色主题（`color-scheme: dark`）** | 默认零外部依赖离线可运行，多会话防竞态隔离 |
+| **底座、权限与开放生态** | SQLite/PG 双驱动（**41 张表**）、三层精细权限、**开放 `/api/agent/v1/*` 六大能力域 SSOT 注册表（含 `GET /api/version`、`GET /manifest`、双源 CDC、严校验导出、后台 SSOT 预览与版本观测）**、外部云表格/Webhook 同步、零硬编码门禁 | 单轨版本号跟随主版本，Token AES-256-GCM 加密 + SSRF 防护 + 多项目/标段双重隔离 |
+| **工程业务与施工规划** | 动态单元/BOQ、一图一档（仅取最新生效计划 + 清洗占位问题）、照片水印、月结核验、文档签章 2.0、AI 规划师 + WBS 横道图 + 7 套内置 Skill 存档与恢复 + 显性参数配置 + 通用就绪检查 | 支持 CPM 关键路径、流水施工、并行批排、倒排拉动 4 法 |
+| **协同、智能化与体验** | 10 类正交驾驶舱 + PWA、定时任务调度、日报卡点、内置手册与反馈工单、**AI 助手（15 只读 + 11 草稿，跨表集合统计 + 共现诊断 + CSV/TSV 导出 + 防泄漏兜底）**、**天气三态高可用适配器**、**全站深色主题（`color-scheme: dark`）** | 默认零外部依赖离线可运行，多会话防竞态隔离 |
 
 ---
 
@@ -166,7 +166,7 @@ npm run typecheck
 # 生产全量构建
 npm run build
 
-# 运行全链路自动化集成测试（34 项核心场景覆盖，含 Test 16 零硬编码与通用性静态扫描门禁）
+# 运行全链路自动化集成测试（34 项平台场景 + 9 大类开放 Agent API 验收测试，含 Test 16 零硬编码静态扫描门禁）
 npm test
 ```
 
@@ -183,7 +183,9 @@ npm test
 | `v0.5.0` | 通用施工规划引擎 v1、第 10 类序时进度警戒线组件、插件化天气、外部云表格/Webhook 同步与外链上下文透传 |
 | **`v0.6.0`** | Agent 驱动通用施工规划中心（7 套内置 Skill 存档与恢复、4 类方法显性参数、确定性 CPM 引擎、通用就绪检查）+ Material Design 3（M3）浅色全局 UI 与信息架构规整 + 教学示例项目全模块补齐与一键升级 |
 | **`v0.6.1`** | 全站浏览器可视化验收 7 项打磨修复（高 DPI 顶栏与表格防溢出、`<select>` 防折行、FAB 防遮挡、预警全中文与里程碑去重、横道图「今日」分层与业务区 Emoji 清零） |
-| **`v0.7.0`** | **AI Agent 编排护栏加固与 `<tool_call>` 清洗、跨表集合统计（三口径+共现诊断）与对话内 CSV/TSV 旁路导出、多会话防竞态修复、外部 Agent 只读 POST 白名单与 `GET /docs` 自描述文档、全站深色主题（`color-scheme: dark`）与硬编码色值清理** |
+| **`v0.7.0`** | AI Agent 编排护栏加固与 `<tool_call>` 清洗、跨表集合统计（三口径+共现诊断）与对话内 CSV/TSV 旁路导出、多会话防竞态修复、外部 Agent 只读 POST 白名单与 `GET /docs` 自描述文档、全站深色主题（`color-scheme: dark`）与硬编码色值清理 |
+| **`v0.8.0`** | 开放外部 Agent API 六大能力域 SSOT 注册表（单轨跟随主版本）、`GET /api/version` 与 `GET /manifest`、`schemaHash` 与 4 版本响应头、严格参数校验与只读 `/docs` 精确裁剪、双源 CDC 与严格码点游标、富文本解包与脏问题清洗、天气三态高可用状态机、管理后台 SSOT 文档预览与旧版调用监控 |
+| **`v0.8.1`** | **第三方外部 Agent 真实 HTTP 黑盒端到端联调验收修复：兼容无 body 的 `DELETE`/`POST` 携带 `Content-Type: application/json` 并统一非法 JSON 错误信封为 `400 VALIDATION_FAILED`** |
 
 本项目遵循严格 **SemVer 2.0.0** 与**零硬编码通用性硬约束**（核心源码严禁出现硬编码密钥、个人路径、个人邮箱及私有云域名，由 `platform.test.ts` Test 16 自动化静态门禁持续验收），详情参见 [CONTRIBUTING.md](CONTRIBUTING.md)、[wiki/topics/roadmap.md](wiki/topics/roadmap.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 

@@ -55,14 +55,48 @@ function bindSqliteParams(params: unknown[] = []): Array<string | number | null 
   });
 }
 
-/** 生成北京时间 ISO 字符串（YYYY-MM-DD HH:mm:ss） */
+/** 生成北京时间字符串（YYYY-MM-DD HH:mm:ss） */
 export function nowTimestamp(): string {
   return new Date(Date.now() + 8 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+}
+
+/** 生成北京时间 ISO-8601 字符串（带 +08:00 偏移，如 2027-01-01T12:00:00+08:00） */
+export function nowIsoTimestamp(ms = Date.now()): string {
+  return `${new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 19)}+08:00`;
 }
 
 /** 生成今天北京时间日期（YYYY-MM-DD） */
 export function todayDate(): string {
   return nowTimestamp().slice(0, 10);
+}
+
+/**
+ * 宽松解析时间戳为毫秒数（支持毫秒/秒数字、ISO-8601、`YYYY-MM-DD HH:mm:ss`、`YYYY-MM-DD`）。
+ * 非法输入返回 `NaN`；空串/null/undefined 返回 `NaN`。
+ */
+export function parseTimestampMs(raw: unknown): number {
+  if (raw === null || raw === undefined) return Number.NaN;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 0) return Number.NaN;
+    return raw > 0 && raw < 1e11 ? Math.floor(raw * 1000) : Math.floor(raw);
+  }
+  const s = String(raw).trim();
+  if (!s) return Number.NaN;
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    if (!Number.isFinite(n) || n < 0) return Number.NaN;
+    return n > 0 && n < 1e11 ? Math.floor(n * 1000) : Math.floor(n);
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const ms = Date.parse(`${s}T00:00:00+08:00`);
+    return Number.isFinite(ms) ? ms : Number.NaN;
+  }
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) {
+    const ms = Date.parse(`${s.replace(' ', 'T')}+08:00`);
+    return Number.isFinite(ms) ? ms : Number.NaN;
+  }
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) ? ms : Number.NaN;
 }
 
 export interface CreateDbOptions {

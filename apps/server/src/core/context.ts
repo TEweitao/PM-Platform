@@ -5,9 +5,9 @@
 
 import crypto from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import type { AuthUserContext, ModuleKey, ProjectAccessContext } from '@pmp/shared';
+import { normalizeAuditAction, type AuthUserContext, type ModuleKey, type ProjectAccessContext } from '@pmp/shared';
 import type { DbClient } from '../db/client.js';
-import { nowTimestamp } from '../db/client.js';
+import { nowIsoTimestamp } from '../db/client.js';
 import type { ConfigCenterService } from './config-center.js';
 import type { AuthService } from './auth.js';
 import { RbacError, RbacService } from './rbac.js';
@@ -77,7 +77,7 @@ export async function requireProjectModule(
   }
 }
 
-/** 写入审计日志（异步容错，不阻断主流程） */
+/** 写入审计日志（await 落库、ISO-8601 时间字符串、标准动作归一化；失败打印日志但不阻断主流程） */
 export async function writeAuditLog(
   db: DbClient,
   entry: {
@@ -91,6 +91,11 @@ export async function writeAuditLog(
   },
 ): Promise<void> {
   try {
+    const normalizedAction = normalizeAuditAction(entry.action);
+    const payloadObj =
+      entry.payload && typeof entry.payload === 'object' && !Array.isArray(entry.payload)
+        ? { ...(entry.payload as Record<string, unknown>), rawAction: entry.action, normalizedAction }
+        : { data: entry.payload ?? null, rawAction: entry.action, normalizedAction };
     await db.run(
       `INSERT INTO audit_logs (id, project_id, user_id, action, resource_type, resource_id, summary, payload_json, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -102,11 +107,11 @@ export async function writeAuditLog(
         entry.resourceType,
         entry.resourceId || '',
         entry.summary,
-        JSON.stringify(entry.payload || {}),
-        nowTimestamp(),
+        JSON.stringify(payloadObj),
+        nowIsoTimestamp(),
       ],
     );
-  } catch {
-    // 审计日志失败不影响主事务返回
+  } catch (err) {
+    console.error('[audit_logs] write failed:', err instanceof Error ? err.message : String(err));
   }
 }
