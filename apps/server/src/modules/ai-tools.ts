@@ -232,6 +232,7 @@ export function buildOpenAiTools(readTools: AgentReadToolKey[], writableKinds: A
             sectionCodes: { type: 'array', items: { type: 'string' }, description: '限定标段编码列表' },
             stages: { type: 'array', items: { type: 'string' }, description: '限定施工阶段列表' },
             completedOnly: { type: 'boolean', description: '仅统计已完工阶段' },
+            uncompletedOnly: { type: 'boolean', description: '仅统计未完工阶段（与 completedOnly 互斥，筛选未完工/在建/未开工单元时设为 true）' },
             region: { type: 'string', description: '区域关键词' },
             keyword: { type: 'string', description: '匹配单元字段或关联清单项名称' },
             includeAny: { type: 'array', items: { type: 'string' }, description: '至少包含其中任一清单项' },
@@ -265,7 +266,8 @@ export function buildOpenAiTools(readTools: AgentReadToolKey[], writableKinds: A
             keyword: { type: 'string' },
             sectionCodes: { type: 'array', items: { type: 'string' } },
             stages: { type: 'array', items: { type: 'string' } },
-            completedOnly: { type: 'boolean' },
+            completedOnly: { type: 'boolean', description: '仅导出已完工阶段' },
+            uncompletedOnly: { type: 'boolean', description: '仅导出未完工阶段（需要导出未完工/在建单元时直接设为 true，无需手写阶段列表）' },
             includeAny: { type: 'array', items: { type: 'string' } },
             includeAll: { type: 'array', items: { type: 'string' } },
             exclude: { type: 'array', items: { type: 'string' } },
@@ -863,6 +865,7 @@ export async function executeToolCall(
       sectionCodes: Array.isArray(args.sectionCodes) ? args.sectionCodes.map(String) : undefined,
       stages: Array.isArray(args.stages) ? args.stages.map(String) : undefined,
       completedOnly: Boolean(args.completedOnly),
+      uncompletedOnly: Boolean(args.uncompletedOnly),
       region: args.region ? String(args.region) : undefined,
       keyword: args.keyword ? String(args.keyword) : undefined,
       includeAny: Array.isArray(args.includeAny) ? args.includeAny.map(String) : undefined,
@@ -896,6 +899,7 @@ export async function executeToolCall(
         sectionCodes: Array.isArray(args.sectionCodes) ? args.sectionCodes.map(String) : undefined,
         stages: Array.isArray(args.stages) ? args.stages.map(String) : undefined,
         completedOnly: Boolean(args.completedOnly),
+        uncompletedOnly: Boolean(args.uncompletedOnly),
         keyword: args.keyword ? String(args.keyword) : undefined,
         includeAny: Array.isArray(args.includeAny) ? args.includeAny.map(String) : undefined,
         includeAll: Array.isArray(args.includeAll) ? args.includeAll.map(String) : undefined,
@@ -910,6 +914,15 @@ export async function executeToolCall(
       defaultName = `unit_boq_export_${todayDate()}.csv`;
     } else if (source === 'units') {
       const kw = String(args.keyword || '').trim().toLowerCase();
+      const secFilter = Array.isArray(args.sectionCodes)
+        ? new Set(args.sectionCodes.map((s) => String(s).trim().toLowerCase()).filter(Boolean))
+        : null;
+      const stageFilter = Array.isArray(args.stages)
+        ? new Set(args.stages.map((s) => String(s).trim()).filter(Boolean))
+        : null;
+      const completedStages = settings.stageConfig?.completedStages || ['已完工', '已验收', '已竣工', '已结算'];
+      const completedOnly = Boolean(args.completedOnly);
+      const uncompletedOnly = !completedOnly && Boolean(args.uncompletedOnly);
       const raw = await ctx.db.query<Record<string, unknown>>(
         `SELECT u.code, u.name, u.section_id, u.region, u.current_stage, u.estimated_amount, u.is_settled, s.code AS section_code
          FROM work_units u LEFT JOIN sections s ON s.id = u.section_id
@@ -918,6 +931,14 @@ export async function executeToolCall(
       );
       rows = raw
         .filter((r) => ctx.rbac.isSectionAllowed(access, r.section_id ? String(r.section_id) : null))
+        .filter((r) => !secFilter || secFilter.size === 0 || secFilter.has(String(r.section_code || '').toLowerCase()))
+        .filter((r) => !stageFilter || stageFilter.size === 0 || stageFilter.has(String(r.current_stage || '')))
+        .filter((r) => {
+          const done = isUnitCompleted(String(r.current_stage || ''), completedStages);
+          if (completedOnly && !done) return false;
+          if (uncompletedOnly && done) return false;
+          return true;
+        })
         .filter((r) => !kw || `${r.code} ${r.name} ${r.region} ${r.section_code}`.toLowerCase().includes(kw))
         .slice(0, maxRows)
         .map((r) => ({

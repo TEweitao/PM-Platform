@@ -2797,4 +2797,77 @@ describe('PM-Platform 核心闭环集成测试', () => {
     expect(planLog?.tools).toContain('skill_cpm_building');
     expect(planLog?.duration_ms).toBeGreaterThanOrEqual(0);
   });
+
+  it('39. analyze_units_by_boq 与 export_dataset_csv 支持 uncompletedOnly 精准筛选未完工单元 (v0.8.8)', async () => {
+    const demoRes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/projects/demo-seed',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {},
+    });
+    const demoId = demoRes.json().data.id as string;
+    const demoProj = await appCtx.ctx.db.queryOne<{ settings_json: string }>(
+      'SELECT settings_json FROM projects WHERE id = ?',
+      [demoId],
+    );
+    const demoSettings = JSON.parse(demoProj?.settings_json || '{}');
+    const allAccess = {
+      projectId: demoId,
+      roleCode: 'owner_admin' as const,
+      sectionScopes: ['ALL'],
+      permissions: {
+        dashboard: { read: true, write: true },
+        boq: { read: true, write: true },
+        progress: { read: true, write: true },
+        ledger: { read: true, write: true },
+        milestones: { read: true, write: true },
+        settlement: { read: true, write: true },
+        notice: { read: true, write: true },
+        admin: { read: true, write: true },
+      },
+    };
+    const emptyCtx = { fromAttachment: false, sourceNames: [], attachmentIds: [] };
+
+    const allAna = await executeToolCall(appCtx.ctx, demoId, allAccess, demoSettings, 'analyze_units_by_boq', {}, emptyCtx);
+    const doneAna = await executeToolCall(appCtx.ctx, demoId, allAccess, demoSettings, 'analyze_units_by_boq', { completedOnly: true }, emptyCtx);
+    const undoneAna = await executeToolCall(appCtx.ctx, demoId, allAccess, demoSettings, 'analyze_units_by_boq', { uncompletedOnly: true }, emptyCtx);
+    const allCnt = (allAna.resultForLlm as { matchedUnitCount: number }).matchedUnitCount;
+    const doneCnt = (doneAna.resultForLlm as { matchedUnitCount: number }).matchedUnitCount;
+    const undoneCnt = (undoneAna.resultForLlm as { matchedUnitCount: number }).matchedUnitCount;
+    expect(doneCnt).toBeGreaterThan(0);
+    expect(undoneCnt).toBeGreaterThan(0);
+    expect(doneCnt + undoneCnt).toBe(allCnt);
+
+    const expUnits = await executeToolCall(
+      appCtx.ctx,
+      demoId,
+      allAccess,
+      demoSettings,
+      'export_dataset_csv',
+      { source: 'units', uncompletedOnly: true },
+      emptyCtx,
+    );
+    expect(expUnits.exportCard?.rowCount).toBe(undoneCnt);
+
+    const expAna = await executeToolCall(
+      appCtx.ctx,
+      demoId,
+      allAccess,
+      demoSettings,
+      'export_dataset_csv',
+      { source: 'unit_boq_analysis', uncompletedOnly: true },
+      emptyCtx,
+    );
+    expect(expAna.exportCard?.rowCount).toBe(undoneCnt);
+
+    resetRateLimiter();
+    const chatRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${demoId}/ai/chat`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { message: '导出未完工区段CSV' },
+    });
+    expect(chatRes.statusCode).toBe(200);
+    expect(chatRes.json().data.exports[0].rowCount).toBe(undoneCnt);
+  });
 });

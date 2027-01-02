@@ -536,7 +536,8 @@ async function runLocalFallbackChat(
     /(导出|下载|生成).{0,18}(csv|表格|明细表|汇总表|清单表)|csv/i.test(text) &&
     readTools.includes('export_dataset_csv')
   ) {
-    const completedOnly = /已完工|已完成|仅完工|只看完工/.test(text);
+    const uncompletedOnly = /未完工|未完成|在建|尚未完工/.test(text);
+    const completedOnly = !uncompletedOnly && /已完工|已完成|仅完工|只看完工/.test(text);
     const wantsStats = /按标段|按区域|按阶段|分标段|统计|汇总|完工情况/.test(text);
     let source: 'ledger' | 'boq' | 'unit_boq_analysis' | 'units' = 'units';
     if (/台账|合同|保函|许可|会议|监理|变更/.test(text) && !/区段|单元|工程量|清单/.test(text)) {
@@ -556,7 +557,7 @@ async function runLocalFallbackChat(
         access,
         settings,
         'analyze_units_by_boq',
-        { groupBy, completedOnly },
+        { groupBy, completedOnly, uncompletedOnly },
         attachmentCtx,
       );
       toolTrace.push({ tool: 'analyze_units_by_boq', label: anaOut.label, ok: true, summary: anaOut.summary });
@@ -573,7 +574,7 @@ async function runLocalFallbackChat(
       access,
       settings,
       'export_dataset_csv',
-      { source, completedOnly },
+      { source, completedOnly, uncompletedOnly },
       attachmentCtx,
     );
     if (expOut.exportCard) exports.push(expOut.exportCard);
@@ -599,7 +600,8 @@ async function runLocalFallbackChat(
     /(按标段|按区域|按阶段|分标段|各标段.{0,6}(统计|汇总|完工情况)|统计.{0,10}(区段|单元|完工)|汇总.{0,10}(区段|单元|完工))/.test(text) &&
     readTools.includes('analyze_units_by_boq')
   ) {
-    const completedOnly = /已完工|已完成|仅完工|只看完工/.test(text);
+    const uncompletedOnly = /未完工|未完成|在建|尚未完工/.test(text);
+    const completedOnly = !uncompletedOnly && /已完工|已完成|仅完工|只看完工/.test(text);
     const groupBy = /按区域/.test(text) ? ['region'] : /按阶段/.test(text) ? ['stage'] : ['sectionCode'];
     const anaOut = await executeToolCall(
       ctx,
@@ -607,7 +609,7 @@ async function runLocalFallbackChat(
       access,
       settings,
       'analyze_units_by_boq',
-      { groupBy, completedOnly },
+      { groupBy, completedOnly, uncompletedOnly },
       attachmentCtx,
     );
     toolTrace.push({ tool: 'analyze_units_by_boq', label: anaOut.label, ok: true, summary: anaOut.summary });

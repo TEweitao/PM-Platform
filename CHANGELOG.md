@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.8] - 2027-01-02
+
+基于 `v0.8.5` 第二轮真实 DeepSeek Agent 深度专项测试报告工具编排优化 #1。
+
+### Added
+- **跨表分析与 CSV 导出新增 `uncompletedOnly` 未完工筛选**（`apps/server/src/modules/unit-analytics.ts`、`apps/server/src/modules/ai-tools.ts`、`apps/server/src/modules/ai-assistant.ts`）：
+  - `analyze_units_by_boq` 与 `export_dataset_csv` 支持 `uncompletedOnly` 参数（与 `completedOnly` 互斥）；
+  - 补齐 `export_dataset_csv` 在 `source="units"` 下的 `sectionCodes` / `stages` / `completedOnly` / `uncompletedOnly` 过滤，与跨表口径完全一致；
+  - 离线 `local_fallback` 同步识别「未完工 / 在建」并透传 `uncompletedOnly`。
+
 ## [v0.8.7] - 2027-01-02
 
 基于 `v0.8.5` 第二轮真实 DeepSeek Agent 深度专项测试报告缺陷 Bug #2 修复。

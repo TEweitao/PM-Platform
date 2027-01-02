@@ -41,6 +41,7 @@ export interface UnitBoqAnalysisQuery {
   stages?: string[];
   stageGroup?: string;
   completedOnly?: boolean;
+  uncompletedOnly?: boolean;
   region?: string;
   keyword?: string;
   includeAny?: string[];
@@ -604,6 +605,7 @@ export async function analyzeUnitsByBoq(
   const sectionCodes = normalizeTermList(query.sectionCodes).map((s) => s.toLowerCase());
   const stages = normalizeTermList(query.stages);
   const completedOnly = Boolean(query.completedOnly) || query.stageGroup === 'completed';
+  const uncompletedOnly = !completedOnly && (Boolean(query.uncompletedOnly) || query.stageGroup === 'uncompleted');
   const regionFilter = String(query.region || '').trim().toLowerCase();
   const kw = String(query.keyword || '').trim().toLowerCase();
   const includeAny = normalizeTermList(query.includeAny);
@@ -751,6 +753,7 @@ export async function analyzeUnitsByBoq(
 
     const completed = isUnitCompleted(stage, completedStages);
     if (completedOnly && !completed) continue;
+    if (uncompletedOnly && completed) continue;
 
     const region = String(u.region || '');
     if (regionFilter && !region.toLowerCase().includes(regionFilter)) continue;
