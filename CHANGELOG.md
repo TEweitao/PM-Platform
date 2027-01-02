@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.18] - 2027-01-02
+
+基于 `v0.8.13` 第三轮开放 Agent API 全覆盖专项测试报告监控改进 #2。
+
+### Fixed
+- **`GET /api/v1/projects/:projectId/api-stats` 改用 SQL 全量聚合突破 `LIMIT 200` 截断**（`apps/server/src/modules/agent-api.ts`）：
+  - 今日调用、近 7 日趋势、成功率、平均耗时、模块占比与客户端版本分布均通过 SQLite/PG 双驱动兼容 SQL 聚合计算，仅 `logs` 明细保留 `LIMIT 200`；
+  - `activeKeys` 同步排除已过期密钥（`expires_at < today`）。
+
 ## [v0.8.17] - 2027-01-02
 
 基于 `v0.8.13` 第三轮开放 Agent API 全覆盖专项测试报告工程化改进 #1。

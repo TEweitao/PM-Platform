@@ -850,4 +850,54 @@ describe('PM-Platform 开放 Agent API v0.8.0 全量契约验收', () => {
     expect(rConflict.statusCode).toBe(409);
     expect(rConflict.json().code).toBe('IDEMPOTENCY_CONFLICT');
   });
+
+  it('14. api-stats 使用 SQL 全量聚合突破 LIMIT 200 截断并排除已过期密钥 (v0.8.18)', async () => {
+    const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    const ts = `${today}T08:00:00+08:00`;
+
+    // 先创建一个已过期但 enabled=1 的 Key
+    const expKeyRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectId}/api-keys`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { name: '过期统计测试Key', permissionMode: 'read', sectionScopes: ['ALL'], expiresAt: '2026-01-01' },
+    });
+    expect(expKeyRes.statusCode).toBe(200);
+
+    const beforeStats = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectId}/api-stats`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const activeBefore = Number(beforeStats.json().data.activeKeys);
+
+    // 批量写入 205 条当日访问日志
+    await appCtx.ctx.db.transaction(async (tx) => {
+      for (let i = 0; i < 205; i += 1) {
+        await tx.run(
+          `INSERT INTO api_access_logs (id, project_id, api_key_id, agent_label, method, path, module, status_code, duration_ms, trace_id, client_version, version_status, is_deprecated, created_at)
+           VALUES (?, ?, 'bulk_key', 'bulk-agent', 'GET', '/api/agent/v1/meta/context', 'meta', 200, 12, ?, '0.8.18', 'current', 0, ?)`,
+          [`bulk_log_${Date.now()}_${i}`, projectId, `tr_${i}`, ts],
+        );
+      }
+    });
+
+    const statsRes = await appCtx.app.inject({
+      method: 'GET',
+      url: `/api/v1/projects/${projectId}/api-stats`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(statsRes.statusCode).toBe(200);
+    const data = statsRes.json().data as {
+      todayCalls: number;
+      total7dCalls: number;
+      activeKeys: number;
+      logs: unknown[];
+    };
+    expect(data.todayCalls).toBeGreaterThanOrEqual(205);
+    expect(data.total7dCalls).toBeGreaterThanOrEqual(205);
+    expect(data.logs).toHaveLength(200);
+    // 已过期 Key 不应增加 activeKeys
+    expect(data.activeKeys).toBe(activeBefore);
+  });
 });

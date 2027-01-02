@@ -795,63 +795,103 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
     const { projectId } = req.params as { projectId: string };
     const auth = await requireProjectModule(ctx, req, reply, projectId, 'admin', 'read');
     if (!auth) return;
-    const [logs, keys] = await Promise.all([
+    const today = todayDate();
+    const start7d = new Date(Date.now() + 8 * 3600 * 1000 - 6 * 86400 * 1000).toISOString().slice(0, 10);
+
+    const [aggRow, dailyRows, modRows, verRows, logs, keys] = await Promise.all([
+      ctx.db.queryOne<{
+        total_calls: number;
+        today_calls: number;
+        ok_count: number;
+        avg_duration: number | null;
+        outdated_calls: number;
+        deprecated_calls: number;
+        outdated_agents: number;
+      }>(
+        `SELECT
+           COUNT(*) AS total_calls,
+           SUM(CASE WHEN SUBSTR(created_at, 1, 10) = ? THEN 1 ELSE 0 END) AS today_calls,
+           SUM(CASE WHEN status_code < 400 THEN 1 ELSE 0 END) AS ok_count,
+           AVG(duration_ms) AS avg_duration,
+           SUM(CASE WHEN version_status IN ('outdated', 'major_mismatch') THEN 1 ELSE 0 END) AS outdated_calls,
+           SUM(CASE WHEN is_deprecated = 1 THEN 1 ELSE 0 END) AS deprecated_calls,
+           COUNT(DISTINCT CASE WHEN version_status IN ('outdated', 'major_mismatch') THEN COALESCE(NULLIF(agent_label, ''), api_key_id) END) AS outdated_agents
+         FROM api_access_logs
+         WHERE project_id = ?`,
+        [today, projectId],
+      ),
+      ctx.db.query<{ day: string; cnt: number }>(
+        `SELECT SUBSTR(created_at, 1, 10) AS day, COUNT(*) AS cnt
+         FROM api_access_logs
+         WHERE project_id = ? AND SUBSTR(created_at, 1, 10) >= ?
+         GROUP BY SUBSTR(created_at, 1, 10)`,
+        [projectId, start7d],
+      ),
+      ctx.db.query<{ module: string; cnt: number }>(
+        `SELECT COALESCE(NULLIF(module, ''), 'other') AS module, COUNT(*) AS cnt
+         FROM api_access_logs
+         WHERE project_id = ?
+         GROUP BY COALESCE(NULLIF(module, ''), 'other')`,
+        [projectId],
+      ),
+      ctx.db.query<{ client_version: string; version_status: string; cnt: number }>(
+        `SELECT COALESCE(client_version, '') AS client_version, COALESCE(NULLIF(version_status, ''), 'unknown') AS version_status, COUNT(*) AS cnt
+         FROM api_access_logs
+         WHERE project_id = ?
+         GROUP BY COALESCE(client_version, ''), COALESCE(NULLIF(version_status, ''), 'unknown')`,
+        [projectId],
+      ),
       ctx.db.query<Record<string, unknown>>(
         'SELECT * FROM api_access_logs WHERE project_id = ? ORDER BY created_at DESC LIMIT 200',
         [projectId],
       ),
-      ctx.db.query<{ enabled: number }>('SELECT enabled FROM api_keys WHERE project_id = ?', [projectId]),
+      ctx.db.query<{ enabled: number; expires_at: string }>(
+        'SELECT enabled, expires_at FROM api_keys WHERE project_id = ?',
+        [projectId],
+      ),
     ]);
-    const today = todayDate();
-    const todayCalls = logs.filter((l) => String(l.created_at || '').slice(0, 10) === today).length;
-    const okCount = logs.filter((l) => Number(l.status_code || 0) < 400).length;
-    const avgDurationMs = logs.length
-      ? Math.round(logs.reduce((s, l) => s + Number(l.duration_ms || 0), 0) / logs.length)
-      : 0;
+
+    const totalCalls = Number(aggRow?.total_calls || 0);
+    const todayCalls = Number(aggRow?.today_calls || 0);
+    const okCount = Number(aggRow?.ok_count || 0);
+    const avgDurationMs = totalCalls ? Math.round(Number(aggRow?.avg_duration || 0)) : 0;
+    const outdatedCalls = Number(aggRow?.outdated_calls || 0);
+    const deprecatedCalls = Number(aggRow?.deprecated_calls || 0);
+    const outdatedAgentCount = Number(aggRow?.outdated_agents || 0);
 
     const dailyMap = new Map<string, number>();
     for (let i = 6; i >= 0; i -= 1) {
       const d = new Date(Date.now() + 8 * 3600 * 1000 - i * 86400 * 1000).toISOString().slice(0, 10);
       dailyMap.set(d, 0);
     }
-    const modMap = new Map<string, number>();
-    const verMap = new Map<string, { version: string; status: string; count: number }>();
-    const outdatedAgents = new Set<string>();
-    let outdatedCalls = 0;
-    let deprecatedCalls = 0;
-
-    for (const l of logs) {
-      const day = String(l.created_at || '').slice(0, 10);
-      if (dailyMap.has(day)) dailyMap.set(day, (dailyMap.get(day) || 0) + 1);
-      const m = String(l.module || 'other');
-      modMap.set(m, (modMap.get(m) || 0) + 1);
-      const ver = String(l.client_version || '');
-      const status = String(l.version_status || 'unknown');
-      const isDep = Number(l.is_deprecated || 0) === 1;
-      if (status === 'outdated' || status === 'major_mismatch') {
-        outdatedCalls += 1;
-        outdatedAgents.add(String(l.agent_label || l.api_key_id || ''));
-      }
-      if (isDep) deprecatedCalls += 1;
-      const vk = `${ver || '(未声明)'}|${status}`;
-      const vc = verMap.get(vk);
-      if (vc) vc.count += 1;
-      else verMap.set(vk, { version: ver || '(未声明)', status, count: 1 });
+    for (const r of dailyRows) {
+      const day = String(r.day || '');
+      if (dailyMap.has(day)) dailyMap.set(day, Number(r.cnt || 0));
     }
+
+    const activeKeys = keys.filter(
+      (k) => Number(k.enabled) === 1 && (!k.expires_at || String(k.expires_at).slice(0, 10) >= today),
+    ).length;
 
     const summary: ApiStatsSummary = {
       platformVersion: PLATFORM_VERSION,
       todayCalls,
       total7dCalls: Array.from(dailyMap.values()).reduce((s, v) => s + v, 0),
-      successRate: logs.length ? Math.round((okCount / logs.length) * 100) : 100,
+      successRate: totalCalls ? Math.round((okCount / totalCalls) * 100) : 100,
       avgDurationMs,
-      activeKeys: keys.filter((k) => Number(k.enabled) === 1).length,
+      activeKeys,
       outdatedCalls,
       deprecatedCalls,
-      outdatedAgentCount: outdatedAgents.size,
-      clientVersions: Array.from(verMap.values()).sort((a, b) => b.count - a.count),
+      outdatedAgentCount,
+      clientVersions: verRows
+        .map((r) => ({
+          version: String(r.client_version || '') || '(未声明)',
+          status: String(r.version_status || 'unknown'),
+          count: Number(r.cnt || 0),
+        }))
+        .sort((a, b) => b.count - a.count),
       dailyTrend: Array.from(dailyMap.entries()).map(([date, count]) => ({ date, count })),
-      moduleShare: Array.from(modMap.entries()).map(([module, count]) => ({ module, count })),
+      moduleShare: modRows.map((r) => ({ module: String(r.module || 'other'), count: Number(r.cnt || 0) })),
       logs: logs.map((l) => ({
         id: String(l.id),
         apiKeyId: String(l.api_key_id || ''),
