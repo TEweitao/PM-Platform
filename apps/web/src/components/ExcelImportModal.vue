@@ -28,6 +28,11 @@ const rows = ref<Array<Record<string, unknown>>>([]);
 const columnMap = ref<Record<string, string>>({});
 const autoCreateCols = ref<Record<string, boolean>>({});
 const importing = ref(false);
+const importReport = ref<{
+  count: number;
+  skippedCount: number;
+  errors: Array<{ row: number; code: string; reason: string }>;
+} | null>(null);
 
 const targetTitle = computed(() => {
   if (props.target === 'boq') return '工程量清单字典导入';
@@ -86,6 +91,7 @@ async function onFileChange(e: Event) {
   const parsed = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
   rows.value = parsed;
   headers.value = parsed.length > 0 ? Object.keys(parsed[0]) : [];
+  importReport.value = null;
 
   // 按中文标签或别名自动匹配表头
   const nextMap: Record<string, string> = {};
@@ -130,7 +136,12 @@ async function commitImport() {
       }
     }
 
-    const res = await apiRequest<{ count: number; settings: ProjectSettings }>(
+    const res = await apiRequest<{
+      count: number;
+      skippedCount?: number;
+      errors?: Array<{ row: number; code: string; reason: string }>;
+      settings: ProjectSettings;
+    }>(
       `/api/v1/projects/${props.projectId}/import/commit`,
       {
         method: 'POST',
@@ -144,6 +155,21 @@ async function commitImport() {
     );
     if (store.currentProject) {
       store.currentProject.settings = res.settings;
+    }
+    const skippedCount = res.skippedCount || 0;
+    if (skippedCount > 0) {
+      importReport.value = {
+        count: res.count,
+        skippedCount,
+        errors: res.errors || [],
+      };
+      if (res.count > 0) {
+        emit('imported');
+        store.toast(`已导入 ${res.count} 条，跳过 ${skippedCount} 条异常行`, 'warn');
+      } else {
+        store.toast(`未导入任何记录，共拦截 ${skippedCount} 条异常行`, 'err');
+      }
+      return;
     }
     store.toast(`成功导入 ${res.count} 条记录`, 'ok');
     emit('imported');
@@ -216,10 +242,36 @@ async function commitImport() {
             </table>
           </div>
         </div>
+        <div
+          v-if="importReport"
+          class="card"
+          :style="{
+            background: importReport.count > 0 ? 'var(--warn-weak)' : 'var(--err-weak)',
+            borderColor: importReport.count > 0 ? 'var(--warn)' : 'var(--err)',
+            color: 'var(--text)',
+          }"
+        >
+          <div style="font-size: 13px; margin-bottom: 6px">
+            <strong>导入校验结果：</strong>
+            成功入库 <strong>{{ importReport.count }}</strong> 条，跳过/拦截
+            <strong :style="{ color: importReport.count > 0 ? 'var(--warn)' : 'var(--err)' }">
+              {{ importReport.skippedCount }}
+            </strong>
+            条异常行。
+          </div>
+          <ul style="margin: 0; padding-left: 18px; font-size: 12px; display: grid; gap: 4px; max-height: 160px; overflow-y: auto">
+            <li v-for="(err, idx) in importReport.errors.slice(0, 50)" :key="idx">
+              第 {{ err.row }} 行 [<code>{{ err.code }}</code>]：{{ err.reason }}
+            </li>
+            <li v-if="importReport.errors.length > 50" style="color: var(--muted)">
+              …其余 {{ importReport.errors.length - 50 }} 条已省略
+            </li>
+          </ul>
+        </div>
       </div>
 
       <div class="modal-foot">
-        <button class="btn" @click="emit('close')">取消</button>
+        <button class="btn" @click="emit('close')">{{ importReport ? '关闭' : '取消' }}</button>
         <button class="btn btn-primary" :disabled="rows.length === 0 || importing" @click="commitImport">
           {{ importing ? '正在导入...' : `确认导入 (${rows.length} 行)` }}
         </button>

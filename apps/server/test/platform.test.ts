@@ -2552,4 +2552,84 @@ describe('PM-Platform 核心闭环集成测试', () => {
     });
     expect(blockedWrite.statusCode).toBe(403);
   });
+
+  it('35. 导入作业单元校验不存在标段编码并返回异常行明细，非全标段账号留空标段被拦截 (v0.8.2)', async () => {
+    const importUnits = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/import/commit`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        target: 'units',
+        rows: [
+          { 编码: '', 名称: '空编码异常行', 标段: 'S01' },
+          { 编码: 'U-ERR-99', 名称: '不存在标段行', 标段: 'S99_NO_SUCH' },
+          { 编码: 'U-VALID-99', 名称: '合法标段行', 标段: 'S01', 区域: '东区' },
+        ],
+        columnMap: { 编码: 'code', 名称: 'name', 标段: 'sectionCode', 区域: 'region' },
+      },
+    });
+    expect(importUnits.statusCode).toBe(200);
+    const body = importUnits.json().data as {
+      count: number;
+      skippedCount: number;
+      errors: Array<{ row: number; code: string; reason: string }>;
+    };
+    expect(body.count).toBe(1);
+    expect(body.skippedCount).toBe(2);
+    expect(body.errors).toHaveLength(2);
+    expect(body.errors.some((e) => e.code === 'U-ERR-99' && e.reason.includes('S99_NO_SUCH'))).toBe(true);
+
+    const badUnit = await appCtx.ctx.db.queryOne<{ id: string }>(
+      'SELECT id FROM work_units WHERE project_id = ? AND code = ?',
+      [projectAId, 'U-ERR-99'],
+    );
+    expect(badUnit).toBeNull();
+
+    const goodUnit = await appCtx.ctx.db.queryOne<{ section_id: string | null }>(
+      'SELECT section_id FROM work_units WHERE project_id = ? AND code = ?',
+      [projectAId, 'U-VALID-99'],
+    );
+    expect(goodUnit?.section_id).toBe(sec1Id);
+
+    // 非全标段但拥有 boq.write 权限的账号未填 sectionCode 禁止写入孤儿单元
+    const uBoqRes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/system/users',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { username: 'boq_s01_tmp', password: 'password123', displayName: '一标清单员' },
+    });
+    const boqUserId = uBoqRes.json().data.id as string;
+    await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/members`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { userId: boqUserId, roleCode: 'contractor_pm', sectionScopes: [sec1Id] },
+    });
+    const ovBoqRes = await appCtx.app.inject({
+      method: 'PUT',
+      url: `/api/v1/projects/${projectAId}/members/${boqUserId}/overrides`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { boq: { read: 'grant', write: 'grant' } },
+    });
+    expect(ovBoqRes.statusCode).toBe(200);
+    const boqLogin = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { username: 'boq_s01_tmp', password: 'password123' },
+    });
+    const boqLimitedToken = boqLogin.json().data.token as string;
+
+    const emptySecByLimited = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/import/commit`,
+      headers: { authorization: `Bearer ${boqLimitedToken}` },
+      payload: {
+        target: 'units',
+        rows: [{ 编码: 'U-LIM-01', 名称: '无标段越权行', 标段: '' }],
+        columnMap: { 编码: 'code', 名称: 'name', 标段: 'sectionCode' },
+      },
+    });
+    expect(emptySecByLimited.statusCode).toBe(403);
+    expect(emptySecByLimited.json().code).toBe('FORBIDDEN_SCOPE');
+  });
 });

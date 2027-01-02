@@ -28,7 +28,7 @@ function readRootPackageVersion(): string {
       // 忽略单个候选路径读取异常
     }
   }
-  return '0.8.1';
+  return '0.8.2';
 }
 
 /** 平台主版本（单一事实源，同时作为 X-Platform-Version 与 X-Agent-API-Version） */
@@ -38,10 +38,15 @@ export const PLATFORM_VERSION = readRootPackageVersion();
 export const AGENT_API_MAJOR = 1;
 
 /** 当前版本发布日期 */
-export const RELEASE_DATE = '2027-01-01';
+export const RELEASE_DATE = '2027-01-02';
 
 /** 最近 3 个版本变更摘要（供 /api/agent/v1/manifest 返回） */
 export const RECENT_CHANGES: Array<{ version: string; date: string; summary: string }> = [
+  {
+    version: '0.8.2',
+    date: '2027-01-02',
+    summary: '修复作业单元 Excel 导入未校验不存在 sectionCode 导致的脏数据静默入库问题，补充逐行错误明细回显及非全标段留空标段 RBAC 拦截。',
+  },
   {
     version: '0.8.1',
     date: '2027-01-01',

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.2] - 2027-01-02
+
+基于 `v0.8.1` 全量离线端到端（E2E）测试报告缺陷 Bug #1 修复。
+
+### Fixed
+- **修复作业单元 Excel 导入未校验不存在标段编码导致的脏数据静默入库**（`apps/server/src/modules/master.ts`、`apps/web/src/components/ExcelImportModal.vue`）：
+  - 导入 `units` 时若行内指定 `sectionCode` 但在本项目 `sections` 中不存在，记录行号与原因至 `errors` 并跳过写入，严禁静默降级为 `section_id = NULL`；
+  - 同步收紧 RBAC 边界：非全标段权限账号导入作业单元留空 `sectionCode` 时直接抛出 `403 FORBIDDEN_SCOPE`；
+  - 导入 `boq` / `units` / `unit_quantities` 均返回 `{ count, skippedCount, errors, settings }`，并写入审计日志；
+  - 前端 `ExcelImportModal.vue` 在存在跳过/异常行时保持弹窗打开，使用浅/深色主题语义变量展示逐行告警明细。
+
 ## [v0.8.1] - 2027-01-01
 
 基于真实第三方外部 Agent HTTP 黑盒端到端联调（`DEMO-2026-01` 全 6 域 33 组用例）发现并修复客户端请求体解析兼容性问题。

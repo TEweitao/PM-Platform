@@ -555,6 +555,7 @@ export function registerMasterRoutes(app: FastifyInstance, ctx: AppContext): voi
     const now = nowTimestamp();
     const settings = await loadProjectSettings(ctx, projectId);
     let insertedOrUpdated = 0;
+    const skippedRows: Array<{ row: number; code: string; reason: string }> = [];
 
     await ctx.db.transaction(async (tx) => {
       // 若本次导入附带新增扩展字段，先持久化至 projects.settings_json
@@ -587,7 +588,14 @@ export function registerMasterRoutes(app: FastifyInstance, ctx: AppContext): voi
           }
           const code = String(mapped.code || '').trim();
           const name = String(mapped.name || '').trim();
-          if (!code || !name) continue;
+          if (!code || !name) {
+            skippedRows.push({
+              row: idx + 2,
+              code: code || '(空)',
+              reason: !code ? '缺少必填清单编码' : '缺少必填清单名称',
+            });
+            continue;
+          }
           await tx.run(
             `INSERT INTO boq_items (
               id, project_id, code, sort_no, category, name, spec, unit, unit_price,
@@ -626,7 +634,8 @@ export function registerMasterRoutes(app: FastifyInstance, ctx: AppContext): voi
         ]);
         const secByCode = new Map(secs.map((s) => [s.code, s.id]));
 
-        for (const raw of b.rows) {
+        for (let idx = 0; idx < b.rows.length; idx += 1) {
+          const raw = b.rows[idx];
           const mapped: Record<string, unknown> = {};
           const extra: Record<string, unknown> = {};
           for (const [col, targetKey] of Object.entries(b.columnMap || {})) {
@@ -639,11 +648,32 @@ export function registerMasterRoutes(app: FastifyInstance, ctx: AppContext): voi
           }
           const code = String(mapped.code || '').trim();
           const name = String(mapped.name || '').trim();
-          if (!code || !name) continue;
+          if (!code || !name) {
+            skippedRows.push({
+              row: idx + 2,
+              code: code || '(空)',
+              reason: !code ? '缺少必填编码' : '缺少必填名称',
+            });
+            continue;
+          }
           const secCode = String(mapped.sectionCode || '').trim();
-          const secId = secCode ? secByCode.get(secCode) || null : null;
-          if (secId && !ctx.rbac.isSectionAllowed(auth.access, secId)) {
-            throw new RbacError(403, 'FORBIDDEN_SCOPE', `无权向非授权标段 [${secCode}] 导入数据`);
+          let secId: string | null = null;
+          if (secCode) {
+            const matchedSecId = secByCode.get(secCode);
+            if (!matchedSecId) {
+              skippedRows.push({
+                row: idx + 2,
+                code,
+                reason: `所属标段编码 [${secCode}] 在本项目中不存在`,
+              });
+              continue;
+            }
+            if (!ctx.rbac.isSectionAllowed(auth.access, matchedSecId)) {
+              throw new RbacError(403, 'FORBIDDEN_SCOPE', `无权向非授权标段 [${secCode}] 导入数据`);
+            }
+            secId = matchedSecId;
+          } else if (!auth.access.sectionScopes.includes('ALL')) {
+            throw new RbacError(403, 'FORBIDDEN_SCOPE', '非全标段权限账号导入作业单元时必须填写已授权的标段编码');
           }
           await tx.run(
             `INSERT INTO work_units (
@@ -690,14 +720,26 @@ export function registerMasterRoutes(app: FastifyInstance, ctx: AppContext): voi
         const unitMap = new Map(units.map((u) => [u.code, u]));
         const boqMap = new Map(boqs.map((x) => [x.code, x]));
 
-        for (const raw of b.rows) {
+        for (let idx = 0; idx < b.rows.length; idx += 1) {
+          const raw = b.rows[idx];
           const mapped: Record<string, unknown> = {};
           for (const [col, targetKey] of Object.entries(b.columnMap || {})) {
             if (targetKey && raw[col] !== undefined) mapped[targetKey] = raw[col];
           }
-          const u = unitMap.get(String(mapped.unitCode || '').trim());
-          const item = boqMap.get(String(mapped.boqCode || '').trim());
-          if (!u || !item) continue;
+          const unitCode = String(mapped.unitCode || '').trim();
+          const boqCode = String(mapped.boqCode || '').trim();
+          const u = unitMap.get(unitCode);
+          const item = boqMap.get(boqCode);
+          if (!u || !item) {
+            skippedRows.push({
+              row: idx + 2,
+              code: unitCode || '(空)',
+              reason: !u
+                ? `作业单元编码 [${unitCode || '(空)'}] 不存在`
+                : `清单编码 [${boqCode || '(空)'}] 不存在`,
+            });
+            continue;
+          }
           if (!ctx.rbac.isSectionAllowed(auth.access, u.section_id)) {
             throw new RbacError(403, 'FORBIDDEN_SCOPE', `无权向非授权标段单元 [${u.code}] 导入工程量`);
           }
@@ -762,9 +804,17 @@ export function registerMasterRoutes(app: FastifyInstance, ctx: AppContext): voi
       userId: auth.user.id,
       action: 'IMPORT',
       resourceType: b.target,
-      summary: `通过列映射导入 ${insertedOrUpdated} 条 [${b.target}] 数据`,
+      summary: `通过列映射导入 ${insertedOrUpdated} 条 [${b.target}] 数据${skippedRows.length > 0 ? `（跳过 ${skippedRows.length} 条异常行）` : ''}`,
     });
 
-    return { ok: true, data: { count: insertedOrUpdated, settings } };
+    return {
+      ok: true,
+      data: {
+        count: insertedOrUpdated,
+        skippedCount: skippedRows.length,
+        errors: skippedRows,
+        settings,
+      },
+    };
   });
 }
