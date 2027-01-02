@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.16] - 2027-01-02
+
+基于 `v0.8.13` 第三轮开放 Agent API 全覆盖专项测试报告安全缺陷 #3（中危）修复。
+
+### Fixed
+- **禁止单标段 API Key 越权写入/修改全项目公共台账并统一支持 `sectionCode`**（`apps/server/src/modules/agent-api.ts`）：
+  - `POST /ledgers/:resourceType` 与 `/batch` 统一调用 `resolveSectionScope` 同时兼容 `sectionCode` 与 `sectionId`；非全标段密钥未指定标段时直接返回 `403 FORBIDDEN_SCOPE`，批量写入改为先全量校验再事务落库；
+  - `PATCH`/`PUT /ledgers/:resourceType/:id` 禁止非全标段密钥修改 `section_id IS NULL` 的全项目公共台账。
+
 ## [v0.8.15] - 2027-01-02
 
 基于 `v0.8.13` 第三轮开放 Agent API 全覆盖专项测试报告缺陷 Bug #2（中危）修复。

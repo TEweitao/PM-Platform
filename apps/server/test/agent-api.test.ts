@@ -747,4 +747,59 @@ describe('PM-Platform 开放 Agent API v0.8.0 全量契约验收', () => {
       expect(Number(logRow?.is_reset)).toBe(1);
     }
   });
+
+  it('12. 安全修复：单标段 API Key 禁止省略标段写公共台账，统一支持 sectionCode (v0.8.16)', async () => {
+    // 单标段 Key 省略 sectionId/sectionCode 写单条台账应被 403 拦截
+    const singleNoSec = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/agent/v1/ledgers/supervision',
+      headers: { 'x-api-key': rwSec1Key },
+      payload: { title: '单标段越权写公共台账测试', status: '待整改' },
+    });
+    expect(singleNoSec.statusCode).toBe(403);
+    expect(singleNoSec.json().code).toBe('FORBIDDEN_SCOPE');
+
+    // 单标段 Key 省略标段批量写台账同样应被 403 拦截
+    const batchNoSec = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/agent/v1/ledgers/actions/batch',
+      headers: { 'x-api-key': rwSec1Key },
+      payload: { items: [{ title: '批量越权公共台账探针' }] },
+    });
+    expect(batchNoSec.statusCode).toBe(403);
+    expect(batchNoSec.json().code).toBe('FORBIDDEN_SCOPE');
+
+    // 单标段 Key 传 sectionCode='S01' 应 200 并准确落到 sec1Id
+    const withSecCode = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/agent/v1/ledgers/supervision',
+      headers: { 'x-api-key': rwSec1Key },
+      payload: { title: '一标段合规监理记录', sectionCode: 'S01', status: '待整改' },
+    });
+    expect(withSecCode.statusCode).toBe(200);
+    const createdId = withSecCode.json().data.id as string;
+    const saved = await appCtx.ctx.db.queryOne<{ section_id: string | null }>(
+      'SELECT section_id FROM ledger_records WHERE id = ?',
+      [createdId],
+    );
+    expect(saved?.section_id).toBe(sec1Id);
+
+    // 全标段 Key 创建一个公共台账（section_id=NULL），单标段 Key 尝试 PATCH 修改应 403
+    const pubRes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/agent/v1/ledgers/supervision',
+      headers: { 'x-api-key': rwAllKey },
+      payload: { title: '全项目公共监理记录', status: '待整改' },
+    });
+    expect(pubRes.statusCode).toBe(200);
+    const pubId = pubRes.json().data.id as string;
+    const patchPubBySec1 = await appCtx.app.inject({
+      method: 'PATCH',
+      url: `/api/agent/v1/ledgers/supervision/${pubId}`,
+      headers: { 'x-api-key': rwSec1Key },
+      payload: { title: '越权篡改公共台账' },
+    });
+    expect(patchPubBySec1.statusCode).toBe(403);
+    expect(patchPubBySec1.json().code).toBe('FORBIDDEN_SCOPE');
+  });
 });

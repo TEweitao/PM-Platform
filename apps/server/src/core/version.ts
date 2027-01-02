@@ -28,7 +28,7 @@ function readRootPackageVersion(): string {
       // 忽略单个候选路径读取异常
     }
   }
-  return '0.8.15';
+  return '0.8.16';
 }
 
 /** 平台主版本（单一事实源，同时作为 X-Platform-Version 与 X-Agent-API-Version） */
@@ -42,6 +42,11 @@ export const RELEASE_DATE = '2027-01-02';
 
 /** 最近 3 个版本变更摘要（供 /api/agent/v1/manifest 返回） */
 export const RECENT_CHANGES: Array<{ version: string; date: string; summary: string }> = [
+  {
+    version: '0.8.16',
+    date: '2027-01-02',
+    summary: '安全修复：禁止单标段 API Key 省略标段写入或修改全项目公共台账（section_id=NULL），ledgers 新增/批量接口统一支持 sectionCode 并先校验后事务写库。',
+  },
   {
     version: '0.8.15',
     date: '2027-01-02',

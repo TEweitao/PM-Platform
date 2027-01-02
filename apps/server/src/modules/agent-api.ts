@@ -2450,10 +2450,29 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
     const b = (req.body || {}) as Record<string, unknown>;
     const title = String(b.title || '').trim();
     if (!title) return sendAgentError(reply, 400, 'VALIDATION_FAILED', 'title 不能为空', a.traceId);
-    const sectionId = b.sectionId ? String(b.sectionId) : null;
-    if (sectionId && !ctx.rbac.isSectionAllowed(a.access, sectionId)) {
+    let sectionId: string | null = null;
+    try {
+      const sec = await resolveSectionScope(
+        ctx,
+        a.apiKey.projectId,
+        a.access,
+        String(b.sectionCode || b.sectionId || ''),
+      );
+      sectionId = sec ? sec.id : null;
+    } catch (err) {
+      const e = err as { statusCode?: number; code?: string; message?: string };
+      await logAgentAccess(ctx, a, req, 'ledger', e.statusCode || 403);
+      return sendAgentError(reply, e.statusCode || 403, e.code || 'FORBIDDEN_SCOPE', e.message || '无权写入非授权标段台账', a.traceId);
+    }
+    if (!sectionId && !a.access.sectionScopes.includes('ALL')) {
       await logAgentAccess(ctx, a, req, 'ledger', 403);
-      return sendAgentError(reply, 403, 'FORBIDDEN_SCOPE', '无权写入非授权标段台账', a.traceId);
+      return sendAgentError(
+        reply,
+        403,
+        'FORBIDDEN_SCOPE',
+        '非全标段密钥写入台账时必须指定已授权的 sectionCode 或 sectionId，禁止写入全项目公共台账',
+        a.traceId,
+      );
     }
     const id = crypto.randomUUID();
     const now = nowIsoTimestamp();
@@ -2464,7 +2483,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
     );
     await auditAgentWrite(ctx, a, '新增', resourceType, id, `新增台账记录「${title}」`);
     await logAgentAccess(ctx, a, req, 'ledger', 200);
-    return { ok: true, traceId: a.traceId, data: { id } };
+    return { ok: true, traceId: a.traceId, data: { id, sectionId } };
   });
 
   app.post('/api/agent/v1/ledgers/:resourceType/batch', async (req, reply) => {
@@ -2477,23 +2496,52 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
     const b = (req.body || {}) as { items?: Array<Record<string, unknown>> };
     const items = Array.isArray(b.items) ? b.items : [];
     if (!items.length) return sendAgentError(reply, 400, 'VALIDATION_FAILED', 'items 不能为空', a.traceId);
-    const ids: string[] = [];
-    const now = nowIsoTimestamp();
+
+    // 先统一完成全部项的必填与标段权限校验，杜绝部分脏写
+    const prepared: Array<{ item: Record<string, unknown>; title: string; sectionId: string | null }> = [];
     for (const it of items) {
       const title = String(it.title || '').trim();
       if (!title) return sendAgentError(reply, 400, 'VALIDATION_FAILED', '每条台账记录 title 不能为空', a.traceId);
-      const sectionId = it.sectionId ? String(it.sectionId) : null;
-      if (sectionId && !ctx.rbac.isSectionAllowed(a.access, sectionId)) {
-        return sendAgentError(reply, 403, 'FORBIDDEN_SCOPE', '无权写入非授权标段台账', a.traceId);
+      let sectionId: string | null = null;
+      try {
+        const sec = await resolveSectionScope(
+          ctx,
+          a.apiKey.projectId,
+          a.access,
+          String(it.sectionCode || it.sectionId || ''),
+        );
+        sectionId = sec ? sec.id : null;
+      } catch (err) {
+        const e = err as { statusCode?: number; code?: string; message?: string };
+        await logAgentAccess(ctx, a, req, 'ledger_batch', e.statusCode || 403);
+        return sendAgentError(reply, e.statusCode || 403, e.code || 'FORBIDDEN_SCOPE', e.message || '无权写入非授权标段台账', a.traceId);
       }
-      const id = crypto.randomUUID();
-      ids.push(id);
-      await ctx.db.run(
-        `INSERT INTO ledger_records (id, project_id, section_id, resource_type, title, record_no, status, record_date, due_date, amount, work_unit_code, payload_json, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, a.apiKey.projectId, sectionId, resourceType, title, String(it.recordNo || ''), String(it.status || '有效'), String(it.recordDate || todayDate()), String(it.dueDate || ''), toSafeNumber(it.amount), String(it.workUnitCode || ''), JSON.stringify(it.payload || {}), `api:${a.apiKey.id}`, now, now],
-      );
+      if (!sectionId && !a.access.sectionScopes.includes('ALL')) {
+        await logAgentAccess(ctx, a, req, 'ledger_batch', 403);
+        return sendAgentError(
+          reply,
+          403,
+          'FORBIDDEN_SCOPE',
+          '非全标段密钥批量写入台账时必须指定已授权的 sectionCode 或 sectionId，禁止写入全项目公共台账',
+          a.traceId,
+        );
+      }
+      prepared.push({ item: it, title, sectionId });
     }
+
+    const ids: string[] = [];
+    const now = nowIsoTimestamp();
+    await ctx.db.transaction(async (tx) => {
+      for (const { item: it, title, sectionId } of prepared) {
+        const id = crypto.randomUUID();
+        ids.push(id);
+        await tx.run(
+          `INSERT INTO ledger_records (id, project_id, section_id, resource_type, title, record_no, status, record_date, due_date, amount, work_unit_code, payload_json, created_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [id, a.apiKey.projectId, sectionId, resourceType, title, String(it.recordNo || ''), String(it.status || '有效'), String(it.recordDate || todayDate()), String(it.dueDate || ''), toSafeNumber(it.amount), String(it.workUnitCode || ''), JSON.stringify(it.payload || {}), `api:${a.apiKey.id}`, now, now],
+        );
+      }
+    });
     await auditAgentWrite(ctx, a, '新增', resourceType, ids[0], `批量新增 ${ids.length} 条台账记录`);
     await logAgentAccess(ctx, a, req, 'ledger_batch', 200);
     return { ok: true, traceId: a.traceId, data: { inserted: ids.length, ids } };
@@ -2511,8 +2559,12 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
       [id, a.apiKey.projectId, resourceType],
     );
     if (!row) return sendAgentError(reply, 404, 'RECORD_NOT_FOUND', '台账记录不存在', a.traceId);
-    if (row.section_id && !ctx.rbac.isSectionAllowed(a.access, String(row.section_id))) {
-      return sendAgentError(reply, 403, 'FORBIDDEN_SCOPE', '无权修改非授权标段台账', a.traceId);
+    if (
+      (!row.section_id && !a.access.sectionScopes.includes('ALL')) ||
+      (row.section_id && !ctx.rbac.isSectionAllowed(a.access, String(row.section_id)))
+    ) {
+      await logAgentAccess(ctx, a, req, 'ledger_update', 403);
+      return sendAgentError(reply, 403, 'FORBIDDEN_SCOPE', '无权修改非授权标段或全项目公共台账', a.traceId);
     }
     const b = (req.body || {}) as Record<string, unknown>;
     const mergedPayload = b.payload && typeof b.payload === 'object'
