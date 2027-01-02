@@ -695,4 +695,56 @@ describe('PM-Platform 开放 Agent API v0.8.0 全量契约验收', () => {
     expect(expNested.statusCode).toBe(200);
     expect(expNested.json().data.rowCount).toBe(undone);
   });
+
+  it('11. 开放 API 进度更新默认禁止阶段回退，显式 allowRollback=true 才放行并留痕 (v0.8.15)', async () => {
+    const unitRow = await appCtx.ctx.db.queryOne<{ id: string; current_stage: string }>(
+      'SELECT id, current_stage FROM work_units WHERE project_id = ? AND code = ?',
+      [projectId, unit1Code],
+    );
+    const origStage = unitRow?.current_stage || '未开工';
+
+    // 先确保推进到已验收
+    const advRes = await appCtx.app.inject({
+      method: 'PATCH',
+      url: `/api/agent/v1/progress/units/${unit1Code}`,
+      headers: { 'x-api-key': rwAllKey },
+      payload: { targetStage: '已验收' },
+    });
+    expect(advRes.statusCode).toBe(200);
+
+    // 未传 allowRollback 试图回退到未开工应被拦截
+    const blockRes = await appCtx.app.inject({
+      method: 'PATCH',
+      url: `/api/agent/v1/progress/units/${unit1Code}`,
+      headers: { 'x-api-key': rwAllKey },
+      payload: { targetStage: '未开工' },
+    });
+    expect(blockRes.statusCode).toBe(400);
+    expect(blockRes.json().code).toBe('INVALID_TRANSITION');
+
+    // 确认阶段未被修改
+    const afterBlock = await appCtx.ctx.db.queryOne<{ current_stage: string }>(
+      'SELECT current_stage FROM work_units WHERE project_id = ? AND code = ?',
+      [projectId, unit1Code],
+    );
+    expect(afterBlock?.current_stage).toBe('已验收');
+
+    // 显式 allowRollback=true 允许回退并记录 is_reset=1
+    const allowRes = await appCtx.app.inject({
+      method: 'PATCH',
+      url: `/api/agent/v1/progress/units/${unit1Code}`,
+      headers: { 'x-api-key': rwAllKey },
+      payload: { targetStage: origStage, allowRollback: true, remark: '测试显式回退' },
+    });
+    expect(allowRes.statusCode).toBe(200);
+    expect(allowRes.json().data.isRollback).toBe(origStage !== '已验收');
+
+    const logRow = await appCtx.ctx.db.queryOne<{ is_reset: number }>(
+      'SELECT is_reset FROM unit_progress_logs WHERE work_unit_id = ? AND from_stage = ? AND to_stage = ? AND is_reset = 1 LIMIT 1',
+      [unitRow?.id, '已验收', origStage],
+    );
+    if (origStage !== '已验收') {
+      expect(Number(logRow?.is_reset)).toBe(1);
+    }
+  });
 });

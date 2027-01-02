@@ -411,7 +411,8 @@ export const AGENT_ENDPOINT_REGISTRY: AgentEndpointMeta[] = [
     path: '/api/agent/v1/progress/units/update',
     access: 'rw',
     sinceVersion: '0.8.0',
-    summary: '批量推进作业单元施工阶段、日期与问题记录（支持 issue/clearIssue）',
+    summary: '批量推进作业单元施工阶段、日期与问题记录（默认禁回退，显式 allowRollback=true 可回退；支持 issue/clearIssue）',
+    keyParams: ['items[]', 'targetStage', 'stageDate', 'remark', 'allowRollback', 'issue', 'clearIssue'],
   },
   {
     id: 'execution.progressUnitPatch',
@@ -421,7 +422,8 @@ export const AGENT_ENDPOINT_REGISTRY: AgentEndpointMeta[] = [
     path: '/api/agent/v1/progress/units/:code',
     access: 'rw',
     sinceVersion: '0.8.0',
-    summary: '单个作业单元进度与问题增量更新',
+    summary: '单个作业单元进度与问题增量更新（默认禁回退，显式 allowRollback=true 可回退）',
+    keyParams: ['targetStage', 'stageDate', 'remark', 'allowRollback', 'issue', 'clearIssue'],
   },
   {
     id: 'execution.progressQtyReport',

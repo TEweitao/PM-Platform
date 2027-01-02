@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.15] - 2027-01-02
+
+基于 `v0.8.13` 第三轮开放 Agent API 全覆盖专项测试报告缺陷 Bug #2（中危）修复。
+
+### Fixed
+- **开放 API 进度更新增加阶段防回退护栏**（`apps/server/src/modules/agent-api.ts`、`apps/server/src/modules/agent-docs.ts`）：
+  - `applySingleUnitUpdate` 按项目 `stageConfig.stages` 与 `completedStages` 拦截默认阶段倒退并返回 `400 INVALID_TRANSITION`；
+  - 仅显式传入 `allowRollback: true`（兼容 `force: true`）时放行，并在 `unit_progress_logs` 记 `is_reset = 1` 及强审计摘要。
+
 ## [v0.8.14] - 2027-01-02
 
 基于 `v0.8.13` 第三轮开放 Agent API 全覆盖专项测试报告缺陷 Bug #1（中危）修复。

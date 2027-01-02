@@ -2137,7 +2137,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
   async function applySingleUnitUpdate(
     a: AgentAuthContext,
     unitKey: string,
-    patch: { targetStage?: string; stageDate?: string; remark?: string; issue?: string; clearIssue?: boolean },
+    patch: { targetStage?: string; stageDate?: string; remark?: string; issue?: string; clearIssue?: boolean; allowRollback?: boolean; force?: boolean },
   ) {
     const unit = await ctx.db.queryOne<{
       id: string; code: string; name: string; section_id: string | null; current_stage: string; stage_dates_json: string;
@@ -2152,7 +2152,22 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
     const now = nowIsoTimestamp();
     const dates = safeJsonParse<Record<string, string>>(unit.stage_dates_json, {});
     const targetStage = patch.targetStage ? String(patch.targetStage).trim() : unit.current_stage;
-    if (patch.targetStage) {
+    let isRollback = false;
+    if (patch.targetStage && targetStage !== unit.current_stage) {
+      const { settings } = await loadProjectAndSettings(ctx, a.apiKey.projectId);
+      const stages = settings.stageConfig?.stages || [];
+      const completedStages = settings.stageConfig?.completedStages || ['已完工', '已验收', '已竣工', '已结算'];
+      const curIdx = stages.indexOf(unit.current_stage);
+      const targetIdx = stages.indexOf(targetStage);
+      isRollback =
+        (curIdx >= 0 && targetIdx >= 0 && targetIdx < curIdx) ||
+        (isUnitCompleted(unit.current_stage, completedStages) && !isUnitCompleted(targetStage, completedStages));
+      if (isRollback && !(patch.allowRollback || patch.force)) {
+        throw Object.assign(
+          new Error(`禁止将作业单元 ${unit.code} 从「${unit.current_stage}」回退至「${targetStage}」；如确需回退请显式传入 allowRollback: true`),
+          { statusCode: 400, code: 'INVALID_TRANSITION' },
+        );
+      }
       dates[targetStage] = patch.stageDate || todayDate();
       await ctx.db.run(
         'UPDATE work_units SET current_stage = ?, stage_dates_json = ?, updated_at = ? WHERE id = ?',
@@ -2160,8 +2175,8 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
       );
       await ctx.db.run(
         `INSERT INTO unit_progress_logs (id, project_id, work_unit_id, from_stage, to_stage, is_reset, team_name, remark, operator_id, created_at)
-         VALUES (?, ?, ?, ?, ?, 0, 'Agent API', ?, ?, ?)`,
-        [crypto.randomUUID(), a.apiKey.projectId, unit.id, unit.current_stage, targetStage, patch.remark || '', `api:${a.apiKey.id}`, now],
+         VALUES (?, ?, ?, ?, ?, ?, 'Agent API', ?, ?, ?)`,
+        [crypto.randomUUID(), a.apiKey.projectId, unit.id, unit.current_stage, targetStage, isRollback ? 1 : 0, patch.remark || '', `api:${a.apiKey.id}`, now],
       );
     }
     if (patch.clearIssue) {
@@ -2179,12 +2194,21 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
     if (unit.section_id && patch.targetStage) {
       await syncMilestonesInternal(ctx, a.apiKey.projectId, [unit.section_id]);
     }
-    await auditAgentWrite(ctx, a, '修改', 'work_unit', unit.id, `更新作业单元 ${unit.code} 阶段 -> ${targetStage}`, {
-      unitCode: unit.code,
-      fromStage: unit.current_stage,
-      toStage: targetStage,
-    });
-    return { code: unit.code, fromStage: unit.current_stage, toStage: targetStage };
+    await auditAgentWrite(
+      ctx,
+      a,
+      '修改',
+      'work_unit',
+      unit.id,
+      `更新作业单元 ${unit.code} 阶段 ${unit.current_stage} -> ${targetStage}${isRollback ? ' [显式回退 allowRollback]' : ''}`,
+      {
+        unitCode: unit.code,
+        fromStage: unit.current_stage,
+        toStage: targetStage,
+        isRollback,
+      },
+    );
+    return { code: unit.code, fromStage: unit.current_stage, toStage: targetStage, isRollback };
   }
 
   app.post('/api/agent/v1/progress/units/update', async (req, reply) => {
@@ -2205,6 +2229,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
             remark: it.remark ? String(it.remark) : undefined,
             issue: it.issue ? String(it.issue) : undefined,
             clearIssue: Boolean(it.clearIssue),
+            allowRollback: Boolean(it.allowRollback || it.force),
           }),
         );
       }
@@ -2229,6 +2254,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
         remark: b.remark ? String(b.remark) : undefined,
         issue: b.issue ? String(b.issue) : undefined,
         clearIssue: Boolean(b.clearIssue),
+        allowRollback: Boolean(b.allowRollback || b.force),
       });
       await logAgentAccess(ctx, a, req, 'progress_patch', 200);
       return { ok: true, traceId: a.traceId, data: result };
@@ -2707,7 +2733,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
   app.post('/api/agent/v1/units/progress', async (req, reply) => {
     const a = await authenticateAgentKey(ctx, req, reply, true);
     if (!a) return;
-    const b = (req.body || {}) as { unitCode?: string; unitId?: string; targetStage?: string; stageDate?: string; remark?: string };
+    const b = (req.body || {}) as { unitCode?: string; unitId?: string; targetStage?: string; stageDate?: string; remark?: string; allowRollback?: boolean; force?: boolean };
     const key = String(b.unitId || b.unitCode || '').trim();
     const targetStage = String(b.targetStage || '').trim();
     if (!key || !targetStage) {
@@ -2715,7 +2741,12 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
       return sendAgentError(reply, 400, 'VALIDATION_FAILED', 'unitCode/unitId 与 targetStage 不能为空', a.traceId);
     }
     try {
-      const result = await applySingleUnitUpdate(a, key, { targetStage, stageDate: b.stageDate, remark: b.remark });
+      const result = await applySingleUnitUpdate(a, key, {
+        targetStage,
+        stageDate: b.stageDate,
+        remark: b.remark,
+        allowRollback: Boolean(b.allowRollback || b.force),
+      });
       await logAgentAccess(ctx, a, req, 'progress', 200);
       return { ok: true, traceId: a.traceId, data: result };
     } catch (err) {
