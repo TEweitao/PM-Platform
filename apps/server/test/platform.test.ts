@@ -2633,7 +2633,7 @@ describe('PM-Platform 核心闭环集成测试', () => {
     expect(emptySecByLimited.json().code).toBe('FORBIDDEN_SCOPE');
   });
 
-  it('36. 离线 AI 助手支持跨表统计与旁路 CSV 导出 (v0.8.3)', async () => {
+  it('36. 离线 AI 助手支持跨表统计与旁路 CSV 导出、修复清单单价 undefined 及内置 favicon 图标校验 (v0.8.3-v0.8.5)', async () => {
     resetRateLimiter();
 
     const statsAndCsv = await appCtx.app.inject({
@@ -2705,5 +2705,13 @@ describe('PM-Platform 核心闭环集成测试', () => {
     });
     expect(statsAll.statusCode).toBe(200);
     expect(statsAll.json().data.reply).toContain('|');
+
+    // 内置 favicon.svg 与合法二进制 favicon.ico 存在性校验
+    const webPublicDir = path.resolve(process.cwd(), '../web/public');
+    const svgContent = await fs.readFile(path.join(webPublicDir, 'favicon.svg'), 'utf8');
+    expect(svgContent).toContain('<svg');
+    const icoBuf = await fs.readFile(path.join(webPublicDir, 'favicon.ico'));
+    expect(icoBuf.length).toBeGreaterThan(22);
+    expect([...icoBuf.subarray(0, 4)]).toEqual([0x00, 0x00, 0x01, 0x00]);
   });
 });

@@ -7,5 +7,11 @@
   "orientation": "portrait-primary",
   "background_color": "#F2F5FA",
   "theme_color": "#165DFF",
-  "icons": []
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
 }

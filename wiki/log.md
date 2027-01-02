@@ -1,5 +1,13 @@
 # PM-Platform 开发与知识演进日志 (Append-Only)
 
+## [2027-01-02] fix | 发布 v0.8.2–v0.8.5（v0.8.1 全量离线 E2E 报告 4 项问题逐个修复）
+- 基于第三方 `v0.8.1` 全量离线 E2E 测试报告（53 项中 50 PASS / 2 FAIL / 1 SKIPPED），按「1 个缺陷 = 末位修订号 +1」依次递增至 `v0.8.5`：
+  - **v0.8.2**（Bug #1）：`apps/server/src/modules/master.ts` 与 `ExcelImportModal.vue` 修复作业单元导入未校验不存在 `sectionCode` 导致的脏数据静默入库，补齐逐行 `skippedCount`/`errors` 返回与弹窗告警明细，并拦截非全标段权限账号留空 `sectionCode` 的 `403 FORBIDDEN_SCOPE` 越权导入。
+  - **v0.8.3**（Bug #2）：`apps/server/src/modules/ai-assistant.ts` 在离线 `local_fallback` 补充跨表统计与旁路 CSV 导出卡片（`exports`）支持，并排除查询/导出语句误触 `unit_progress` 草稿。
+  - **v0.8.4**（Bug #3）：`apps/server/src/modules/ai-assistant.ts` 修复离线清单检索读取 `unit_price` 导致渲染 `¥undefined` 的缺陷，统一兼容 `unitPrice ?? unit_price ?? 0`。
+  - **v0.8.5**（观察项 #4）：补充 `apps/web/public/favicon.svg`、32×32 PNG-in-ICO `apps/web/public/favicon.ico` 及 `index.html`/`manifest.json` 声明，消除浏览器 `/favicon.ico` 404 控制台报错。
+- 补充 `apps/server/test/platform.test.ts` Test 35–36 回归单测。
+
 ## [2027-01-01] fix | 发布 v0.8.1（第三方外部 Agent 真实 HTTP 黑盒联调修复）
 - 通过独立 `fetch()` 脚本在隔离端口 `3019` 对 `DEMO-2026-01` 示例项目完成全 6 域 33 组真实 HTTP 黑盒端到端联调。
 - 发现并修复 Fastify 5 对无 body 但携带 `Content-Type: application/json` 的 `DELETE`/`POST` 直接在鉴权前抛 `400 FST_ERR_CTP_EMPTY_JSON_BODY` 且绕过统一错误信封的问题（`apps/server/src/app.ts`）；补充 `agent-api.test.ts` Test 9 回归覆盖。

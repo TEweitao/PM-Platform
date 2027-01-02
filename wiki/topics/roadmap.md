@@ -1,6 +1,6 @@
 # PM-Platform 版本路线图与通用性硬约束
 
-> **最后更新**：2027-01-01 ｜ **版本号规范**：SemVer 2.0.0（方案 A） ｜ **状态**：`v0.2.0`–`v0.8.1` 全部已交付
+> **最后更新**：2027-01-02 ｜ **版本号规范**：SemVer 2.0.0（方案 A） ｜ **状态**：`v0.2.0`–`v0.8.5` 全部已交付
 
 ## 1. 版本号规范（方案 A · 严格 SemVer）
 
@@ -22,6 +22,10 @@
 | **`v0.7.0`**（✅ 已完成） | AI 护栏加固 + 跨表分析导出 + 开放 API 自描述 + 深色主题 | 工具上限兜底总结与裸 `<tool_call>` 清洗、安全 JSON 预算裁剪器、跨表集合统计（`includeAny`/`includeAll`/`exclude`/`only` 三口径与共现诊断）、对话内 CSV 旁路导出与 TSV 复制、多会话切换防竞态、外部只读 POST 白名单与 `GET /api/agent/v1/docs`、全站深色主题与硬编码色值清理 |
 | **`v0.8.0`**（✅ 已完成） | 开放 Agent API 六大域 SSOT 升级 + 高可用与避坑加固 | 单轨版本号跟随主版本、`GET /api/version` 与 `GET /manifest`、`agent-docs.ts` 统一注册表与双向路由防漂移、4 版本头与客户端版本观测、严校验与只读 `/docs` 精确裁剪、双源 CDC 与严格码点复合游标、富文本解包与占位问题清洗、天气三态高可用状态机、后台 SSOT 文档预览 |
 | **`v0.8.1`**（✅ 已完成） | 第三方 Agent 黑盒 HTTP 联调兼容性修复 | 覆盖空 body JSON 解析器兼容无 body `DELETE`/`POST` 携带 `Content-Type: application/json`，统一非法 JSON 错误信封为 `400 VALIDATION_FAILED`，并完成 `DEMO-2026-01` 全 6 域 33 组真实 HTTP 黑盒验收 |
+| **`v0.8.2`**（✅ 已完成） | 导入标段校验与错误明细修复 | 修复作业单元 Excel 导入未校验不存在 `sectionCode` 静默入库脏数据，补齐逐行 `errors` 明细、前端告警展示与非全标段留空标段 `403` 拦截 |
+| **`v0.8.3`**（✅ 已完成） | 离线 AI 跨表统计与 CSV 导出 | `local_fallback` 支持跨表统计 Markdown 表与旁路 `exports` CSV 导出卡片，避免查询/导出误触进度草稿 |
+| **`v0.8.4`**（✅ 已完成） | 离线清单单价渲染修复 | 修复 `local_fallback` 清单检索读取 `unit_price` 导致单价显示 `¥undefined`，兼容 `unitPrice`/`unit_price` |
+| **`v0.8.5`**（✅ 已完成） | 内置 Favicon 静态资源修复 | 补充 `favicon.svg` 与合法二进制 32×32 `favicon.ico` 及 HTML/manifest 声明，消除浏览器首屏 404 |
 
 ## 3. 「零硬编码与通用性」硬约束验收清单
 

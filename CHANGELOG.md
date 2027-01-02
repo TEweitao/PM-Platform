@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.5] - 2027-01-02
+
+基于 `v0.8.1` 全量离线端到端（E2E）测试报告观察项 #4 修复。
+
+### Fixed
+- **补充内置 `favicon.svg` 与 `favicon.ico` 静态图标资源**（`apps/web/public/favicon.svg`、`apps/web/public/favicon.ico`、`apps/web/index.html`、`apps/web/public/manifest.json`）：新增品牌蓝圆角矢量图标与合法 32×32 PNG-in-ICO 图标，并在 HTML `<head>` 与 PWA manifest 声明，消除浏览器首次加载常驻 `/favicon.ico` 404 控制台报错。
+
+### Verified
+- `npm run typecheck`、`npm run build`、`npm test`：**45/45 PASS**（`platform.test.ts` 36/36 含 Test 16 零硬编码静态扫描与新增 Test 35–36、`agent-api.test.ts` 9/9）。
+- 隔离端口 `http://127.0.0.1:3021` 生产构建 HTTP 黑盒实测通过（临时 `DATA_DIR`/`SQLITE_PATH`，测后已清理）：`GET /api/version` 返回 `0.8.5`、`/favicon.svg` 与 `/favicon.ico`（229 bytes，头 `[0,0,1,0]`）均 200、`DEMO-2026-01` 异常导入拦截返回 `count=1, skippedCount=2` 且未写入 `Q-ERR-99`、离线 AI 助手返回 Markdown 汇总表与 UTF-8 BOM CSV 导出卡片（13 行）且清单单价正常显示无 `¥undefined`。
+- 说明：因当前主机未开启 Chrome 远程调试（缺少 `DevToolsActivePort`），`chrome_devtools` 浏览器可视化 UI 巡检未连接成功；开启 Chrome 远程调试后可按需补跑前端弹窗与深色主题目视验收。
+
 ## [v0.8.4] - 2027-01-02
 
 基于 `v0.8.1` 全量离线端到端（E2E）测试报告缺陷 Bug #3 修复。
