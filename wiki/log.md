@@ -1,5 +1,14 @@
 # PM-Platform 开发与知识演进日志 (Append-Only)
 
+## [2027-01-02] fix | 发布 v0.8.6–v0.8.11（第二轮真实 DeepSeek Agent 专项报告 2 缺陷 + 4 优化逐项闭环）
+- 按方案 2 将 6 项改动拆分为 6 个独立提交（`v0.8.6`–`v0.8.11`）：
+  - **v0.8.6**（Bug #1）：`apps/server/src/modules/planning.ts` 补齐 `agent-plan` 提示词/payload 枚举声明，新增 `normalizeLlmPlanningDraft` 归一化兜底与脱敏 `fallbackReason`。
+  - **v0.8.7**（Bug #2）：`apps/server/src/modules/planning.ts` 将 `agent-plan` 写入 `ai_call_logs`（`scene="planning"`），纳入 `/api/v1/system/ai-stats`。
+  - **v0.8.8**（优化 #1）：`unit-analytics.ts` / `ai-tools.ts` / `ai-assistant.ts` 新增 `uncompletedOnly` 未完工筛选并补齐 `source="units"` 过滤一致性。
+  - **v0.8.9**（优化 #2）：`dashboard-schema.ts` / `ai-tools.ts` 支持显式 `widgetType` / `orientation` 并修复「柱状图表」误判为 `summary_table`。
+  - **v0.8.10**（优化 #3）：`PlanningView.vue` 自动衔接项目级总控规划批次并增加空态一键切换引导。
+  - **v0.8.11**（优化 #4）：`ai-tools.ts` 优化 `query_boq` 批量指引与 `list_doc_templates` 已发布（`is_active=1`）提示，补充回归单测 Test 37–40。
+
 ## [2027-01-02] fix | 发布 v0.8.2–v0.8.5（v0.8.1 全量离线 E2E 报告 4 项问题逐个修复）
 - 基于第三方 `v0.8.1` 全量离线 E2E 测试报告（53 项中 50 PASS / 2 FAIL / 1 SKIPPED），按「1 个缺陷 = 末位修订号 +1」依次递增至 `v0.8.5`：
   - **v0.8.2**（Bug #1）：`apps/server/src/modules/master.ts` 与 `ExcelImportModal.vue` 修复作业单元导入未校验不存在 `sectionCode` 导致的脏数据静默入库，补齐逐行 `skippedCount`/`errors` 返回与弹窗告警明细，并拦截非全标段权限账号留空 `sectionCode` 的 `403 FORBIDDEN_SCOPE` 越权导入。

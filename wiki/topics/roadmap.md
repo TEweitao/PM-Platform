@@ -1,6 +1,6 @@
 # PM-Platform 版本路线图与通用性硬约束
 
-> **最后更新**：2027-01-02 ｜ **版本号规范**：SemVer 2.0.0（方案 A） ｜ **状态**：`v0.2.0`–`v0.8.5` 全部已交付
+> **最后更新**：2027-01-02 ｜ **版本号规范**：SemVer 2.0.0（方案 A） ｜ **状态**：`v0.2.0`–`v0.8.11` 全部已交付
 
 ## 1. 版本号规范（方案 A · 严格 SemVer）
 
@@ -26,6 +26,12 @@
 | **`v0.8.3`**（✅ 已完成） | 离线 AI 跨表统计与 CSV 导出 | `local_fallback` 支持跨表统计 Markdown 表与旁路 `exports` CSV 导出卡片，避免查询/导出误触进度草稿 |
 | **`v0.8.4`**（✅ 已完成） | 离线清单单价渲染修复 | 修复 `local_fallback` 清单检索读取 `unit_price` 导致单价显示 `¥undefined`，兼容 `unitPrice`/`unit_price` |
 | **`v0.8.5`**（✅ 已完成） | 内置 Favicon 静态资源修复 | 补充 `favicon.svg` 与合法二进制 32×32 `favicon.ico` 及 HTML/manifest 声明，消除浏览器首屏 404 |
+| **`v0.8.6`**（✅ 已完成） | AI 规划师首次生成枚举与归一化修复 | 提示词与 payload 显式声明 `method`/`planLevel`/`selectedSkill`，新增 `normalizeLlmPlanningDraft` 与 `fallbackReason` |
+| **`v0.8.7`**（✅ 已完成） | AI 规划师调用监控统计接入 | `agent-plan` 全量写入 `ai_call_logs`（`scene="planning"`），纳入 `GET /api/v1/system/ai-stats` |
+| **`v0.8.8`**（✅ 已完成） | 未完工筛选与 CSV 导出增强 | 跨表分析、CSV 导出与离线助手新增 `uncompletedOnly`，补齐 `source="units"` 过滤一致性 |
+| **`v0.8.9`**（✅ 已完成） | 看板卡片显式图表类型支持 | `draft_dashboard_widget` 新增 `widgetType`/`orientation`，修复「柱状图表」误命中 `summary_table` |
+| **`v0.8.10`**（✅ 已完成） | 规划页项目级总控批次衔接 | 默认标段无排期且存在项目级批次时自动切换总控视图，空态补充一键跳转引导 |
+| **`v0.8.11`**（✅ 已完成） | Agent 工具指引优化与专项收口 | 优化 `query_boq` 批量指引与 `list_doc_templates` 已发布（`is_active=1`）提示，完成文档与验收闭环 |
 
 ## 3. 「零硬编码与通用性」硬约束验收清单
 

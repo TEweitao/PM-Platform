@@ -185,7 +185,7 @@ export function buildOpenAiTools(readTools: AgentReadToolKey[], writableKinds: A
       type: 'function',
       function: {
         name: 'query_boq',
-        description: `查询工程量清单字典、标段基线完成情况或指定${unitLabel}的清单工程量明细（支持分页与精简字段）`,
+        description: `查询工程量清单字典、标段基线完成情况或指定${unitLabel}的清单工程量明细（支持分页与精简字段）。查全量清单请省略 unitCode 或直接调用 list_boq_catalog；做跨单元/按标段汇总工程量请优先调用 analyze_units_by_boq，避免在单轮中对多个单元逐一循环调用 query_boq。`,
         parameters: {
           type: 'object',
           properties: {
@@ -482,7 +482,7 @@ export function buildOpenAiTools(readTools: AgentReadToolKey[], writableKinds: A
       type: 'function',
       function: {
         name: 'list_doc_templates',
-        description: '检索本项目已发布的文档模板库（支持按关键词或标签过滤）',
+        description: '仅检索本项目已发布（is_active=1）的文档模板库（支持按关键词或标签过滤）',
         parameters: {
           type: 'object',
           properties: { keyword: { type: 'string', description: '模板名称、分类或标签关键字' } },
@@ -1410,8 +1410,14 @@ export async function executeToolCall(
       }));
     return {
       label: '检索文档模板',
-      summary: `命中 ${items.length} 个模板`,
-      resultForLlm: { total: items.length, templates: items },
+      summary: `命中 ${items.length} 个已发布模板`,
+      resultForLlm: {
+        total: items.length,
+        templates: items,
+        note: items.length
+          ? '仅返回当前项目中已发布（is_active=1）的文档模板。'
+          : '当前项目暂无已发布（is_active=1）的文档模板；请先在「文档与签章」中心创建并发布模板，或确认是否改用文本草稿。',
+      },
     };
   }
 

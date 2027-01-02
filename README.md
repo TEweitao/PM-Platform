@@ -2,18 +2,18 @@
 
 > 零外部依赖开箱即用 · 三层精细权限与标段隔离 · 文档签章 2.0 · 通用施工规划 · 10 类正交驾驶舱 · 开放 Agent API · 全站深色主题 · Docker 一键独立部署
 
-[![Version: v0.8.5](https://img.shields.io/badge/Version-v0.8.5-orange.svg)](CHANGELOG.md)
+[![Version: v0.8.11](https://img.shields.io/badge/Version-v0.8.11-orange.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22%20(推荐%2024%2B)-339933.svg)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x%20Monorepo-3178C6.svg)](tsconfig.base.json)
 
 PM-Platform 是一套前后端同源一体、完全解耦的通用型工程项目管理平台。无论是市政、房建、机电、信息化改造还是多标段代建工程，均可在空白状态下直接新建项目并自定义作业单元称呼、属性字段与工程量清单（BOQ）结构，结合可编排驾驶舱与 Agent 辅助能力实现工程全生命周期数字化管控。
 
-## 当前版本说明（v0.8.5）
+## 当前版本说明（v0.8.11）
 
-**v0.8.2–v0.8.5** 基于 `v0.8.1` 全量离线 E2E 测试报告逐项修复 4 个缺陷（1 个缺陷 = 末位修订号 +1）：作业单元导入标段编码校验与错误明细（`v0.8.2`）、AI 助手离线 `local_fallback` 跨表统计与旁路 CSV 导出卡片（`v0.8.3`）、离线清单检索单价 `¥undefined` 修复（`v0.8.4`）、内置 `favicon.svg`/`favicon.ico` 消除控制台 404（`v0.8.5`）：
+**v0.8.6–v0.8.11** 基于 `v0.8.5` 第二轮真实 DeepSeek Agent 深度专项测试报告逐项修复 2 个产品缺陷与 4 项工具编排/交互优化（1 项改动 = 末位修订号 +1）：AI 规划师首次生成枚举与归一化兜底（`v0.8.6`）、`agent-plan` 纳入 `ai_call_logs` 监控（`v0.8.7`）、`uncompletedOnly` 未完工筛选与 CSV 导出（`v0.8.8`）、`draft_dashboard_widget` 显式 `widgetType` 与柱状图正则修复（`v0.8.9`）、规划页自动衔接项目级总控批次（`v0.8.10`）、`query_boq`/`list_doc_templates` 工具指引优化（`v0.8.11`）：
 
-| 维度 | v0.8.5 已交付能力 | 说明 |
+| 维度 | v0.8.11 已交付能力 | 说明 |
 |---|---|---|
 | **底座、权限与开放生态** | SQLite/PG 双驱动（**41 张表**）、三层精细权限、**开放 `/api/agent/v1/*` 六大能力域 SSOT 注册表（含 `GET /api/version`、`GET /manifest`、双源 CDC、严校验导出、后台 SSOT 预览与版本观测）**、外部云表格/Webhook 同步、零硬编码门禁 | 单轨版本号跟随主版本，Token AES-256-GCM 加密 + SSRF 防护 + 多项目/标段双重隔离 |
 | **工程业务与施工规划** | 动态单元/BOQ、一图一档（仅取最新生效计划 + 清洗占位问题）、照片水印、月结核验、文档签章 2.0、AI 规划师 + WBS 横道图 + 7 套内置 Skill 存档与恢复 + 显性参数配置 + 通用就绪检查 | 支持 CPM 关键路径、流水施工、并行批排、倒排拉动 4 法 |
@@ -166,7 +166,7 @@ npm run typecheck
 # 生产全量构建
 npm run build
 
-# 运行全链路自动化集成测试（36 项平台场景 + 9 大类开放 Agent API 验收测试，含 Test 16 零硬编码静态扫描门禁）
+# 运行全链路自动化集成测试（40 项平台场景 + 9 大类开放 Agent API 验收测试，含 Test 16 零硬编码静态扫描门禁）
 npm test
 ```
 
@@ -189,7 +189,13 @@ npm test
 | **`v0.8.2`** | 修复作业单元 Excel 导入未校验不存在 `sectionCode` 导致的脏数据静默入库，补齐逐行错误明细回显与非全标段留空标段 RBAC 拦截 |
 | **`v0.8.3`** | AI 助手离线 `local_fallback` 新增跨表统计与旁路 CSV 导出卡片（`exports`）支持，并修复查询/导出语句误触进度草稿问题 |
 | **`v0.8.4`** | 修复 AI 助手离线清单检索读取蛇形 `unit_price` 导致单价渲染为 `¥undefined` 的缺陷 |
-| **`v0.8.5`** | **补充内置 `favicon.svg` 与合法 32×32 `favicon.ico` 图标资源及 manifest icons，消除浏览器首屏 404 控制台报错** |
+| **`v0.8.5`** | 补充内置 `favicon.svg` 与合法 32×32 `favicon.ico` 图标资源及 manifest icons，消除浏览器首屏 404 控制台报错 |
+| **`v0.8.6`** | 修复 AI 规划师首次生成缺 `method`/`planLevel` 枚举导致 Zod 静默回退，新增 `normalizeLlmPlanningDraft` 归一化与 `fallbackReason` 透传 |
+| **`v0.8.7`** | AI 规划师 `agent-plan` 调用纳入 `ai_call_logs`（`scene="planning"`），补齐 `/api/v1/system/ai-stats` 监控与回退率统计 |
+| **`v0.8.8`** | `analyze_units_by_boq`、`export_dataset_csv` 与离线助手新增 `uncompletedOnly` 未完工筛选，并补齐 `source="units"` 过滤一致性 |
+| **`v0.8.9`** | `draft_dashboard_widget` 支持显式 `widgetType` / `orientation` 参数，修复「柱状图表」因单字 `表` 误匹配为 `summary_table` |
+| **`v0.8.10`** | 工程规划页自动衔接项目级总控规划批次并在空态卡片提供一键切换按钮 |
+| **`v0.8.11`** | **优化 `query_boq` 批量查询指引与 `list_doc_templates` 已发布（`is_active=1`）提示，完成第二轮 Agent 专项验收闭环** |
 
 本项目遵循严格 **SemVer 2.0.0** 与**零硬编码通用性硬约束**（核心源码严禁出现硬编码密钥、个人路径、个人邮箱及私有云域名，由 `platform.test.ts` Test 16 自动化静态门禁持续验收），详情参见 [CONTRIBUTING.md](CONTRIBUTING.md)、[wiki/topics/roadmap.md](wiki/topics/roadmap.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 

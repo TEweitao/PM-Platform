@@ -2924,5 +2924,16 @@ describe('PM-Platform 核心闭环集成测试', () => {
     const wBar = (barVertical.draft?.data as { widget: { type: string; visual?: { orientation?: string } } }).widget;
     expect(wBar.type).toBe('bar_chart');
     expect(wBar.visual?.orientation).toBe('vertical');
+
+    const emptyTpl = await executeToolCall(
+      appCtx.ctx,
+      projectAId,
+      allAccess,
+      settings,
+      'list_doc_templates',
+      { keyword: '不存在模板关键词' },
+      emptyCtx,
+    );
+    expect(String((emptyTpl.resultForLlm as { note?: string }).note || '')).toContain('is_active=1');
   });
 });

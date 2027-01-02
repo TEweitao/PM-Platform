@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.11] - 2027-01-02
+
+基于 `v0.8.5` 第二轮真实 DeepSeek Agent 深度专项测试报告工具指引优化 #4 与全量文档同步。
+
+### Changed
+- **优化 `query_boq` 与 `list_doc_templates` 工具描述与返回指引**（`apps/server/src/modules/ai-tools.ts`）：
+  - `query_boq` 引导模型优先批量查询或使用 `analyze_units_by_boq`，避免单轮对多单元逐一循环调用；
+  - `list_doc_templates` 明确说明仅检索已发布（`is_active=1`）状态模板并在结果中附带 `note` 引导。
+
+### Verified
+- `npm run typecheck`、`npm run build`、`npm test`：**49/49 PASS**（`platform.test.ts` 40/40 含 Test 16 零硬编码扫描与新增 Test 37–40、`agent-api.test.ts` 9/9）。
+- 隔离端口 `http://127.0.0.1:3022` 生产构建 HTTP 黑盒实测通过（临时 `DATA_DIR`/`SQLITE_PATH`，测后已清理）：`GET /api/version` 返回 `0.8.11`；调用 `POST /planning/agent-plan` 后 `GET /api/v1/system/ai-stats` 准确出现 `scene="planning"` 日志（`tools: ["skill_cpm_building"]`）；离线 AI 助手发送「导出未完工区段CSV」返回 `rowCount=4`（精准过滤掉 `DEMO-2026-01` 全部 8 个已完工区段）。
+
 ## [v0.8.10] - 2027-01-02
 
 基于 `v0.8.5` 第二轮真实 DeepSeek Agent 深度专项测试报告交互优化 #3。
