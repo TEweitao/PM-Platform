@@ -88,6 +88,68 @@ const EXPORT_ENVELOPE_KEYS = new Set([
   'exportTitle',
 ]);
 
+/** 第三方 Agent 高频写接口 24h 幂等缓存（有界 5000 条） */
+const AGENT_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+const AGENT_IDEMPOTENCY_MAX_ENTRIES = 5000;
+const AGENT_IDEMPOTENCY_CACHE = new Map<
+  string,
+  { exp: number; bodyHash: string; statusCode: number; payload: unknown }
+>();
+
+function pruneIdempotencyCache(nowMs: number): void {
+  if (AGENT_IDEMPOTENCY_CACHE.size < AGENT_IDEMPOTENCY_MAX_ENTRIES) return;
+  for (const [k, v] of AGENT_IDEMPOTENCY_CACHE.entries()) {
+    if (v.exp <= nowMs) AGENT_IDEMPOTENCY_CACHE.delete(k);
+  }
+  while (AGENT_IDEMPOTENCY_CACHE.size >= AGENT_IDEMPOTENCY_MAX_ENTRIES) {
+    const oldestKey = AGENT_IDEMPOTENCY_CACHE.keys().next().value;
+    if (!oldestKey) break;
+    AGENT_IDEMPOTENCY_CACHE.delete(oldestKey);
+  }
+}
+
+async function executeWithIdempotency(
+  a: AgentAuthContext,
+  req: FastifyRequest,
+  reply: FastifyReply,
+  handler: () => Promise<unknown>,
+): Promise<unknown> {
+  const rawKey = String(req.headers['idempotency-key'] || '').trim();
+  if (!rawKey) return handler();
+  if (rawKey.length > 128) {
+    return sendAgentError(reply, 400, 'VALIDATION_FAILED', 'Idempotency-Key 长度不得超过 128 字符', a.traceId);
+  }
+  const cleanPath = String(req.url || '').split('?')[0];
+  const cacheKey = `${a.apiKey.id}:${req.method.toUpperCase()}:${cleanPath}:${rawKey}`;
+  const bodyHash = crypto.createHash('sha256').update(JSON.stringify(req.body ?? {})).digest('hex');
+  const nowMs = Date.now();
+  const cached = AGENT_IDEMPOTENCY_CACHE.get(cacheKey);
+  if (cached && cached.exp > nowMs) {
+    if (cached.bodyHash !== bodyHash) {
+      return sendAgentError(
+        reply,
+        409,
+        'IDEMPOTENCY_CONFLICT',
+        '相同的 Idempotency-Key 不得复用于不同的请求体参数',
+        a.traceId,
+      );
+    }
+    reply.header('X-Idempotent-Replayed', 'true');
+    return reply.code(cached.statusCode).send(cached.payload);
+  }
+  const result = await handler();
+  if (!reply.sent && result !== undefined && reply.statusCode >= 200 && reply.statusCode < 300) {
+    pruneIdempotencyCache(nowMs);
+    AGENT_IDEMPOTENCY_CACHE.set(cacheKey, {
+      exp: nowMs + AGENT_IDEMPOTENCY_TTL_MS,
+      bodyHash,
+      statusCode: reply.statusCode || 200,
+      payload: result,
+    });
+  }
+  return result;
+}
+
 /** 导出 flat 模式允许的作业单元分析键 */
 const EXPORT_UNITS_FLAT_KEYS = new Set([
   'sectionCodes',
@@ -1542,6 +1604,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
   app.post('/api/agent/v1/insights/brief/submit', async (req, reply) => {
     const a = await authenticateAgentKey(ctx, req, reply, true);
     if (!a) return;
+    return executeWithIdempotency(a, req, reply, async () => {
     const b = (req.body || {}) as Record<string, unknown>;
     // 安全红线：严禁外部 Agent 覆写全局天气配置
     if (b.weatherOnly === true || b.overrideWeather === true || b.globalWeather !== undefined) {
@@ -1589,6 +1652,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
       await logAgentAccess(ctx, a, req, 'insights_brief_submit', e.statusCode || 500);
       return sendAgentError(reply, e.statusCode || 500, e.code || 'INTERNAL_ERROR', e.message || '速报提交失败', a.traceId);
     }
+    });
   });
 
   app.get('/api/agent/v1/health/audit', async (req, reply) => {
@@ -2268,6 +2332,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
   app.post('/api/agent/v1/progress/qty/report', async (req, reply) => {
     const a = await authenticateAgentKey(ctx, req, reply, true);
     if (!a) return;
+    return executeWithIdempotency(a, req, reply, async () => {
     const b = (req.body || {}) as { baselineId?: string; deltaQty?: number; reportDate?: string; remark?: string };
     const delta = round2(toSafeNumber(b.deltaQty));
     if (!b.baselineId || delta === 0) {
@@ -2295,6 +2360,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
     await auditAgentWrite(ctx, a, '修改', 'boq_baseline', bl.id, `工程量填报 delta=${delta}, total=${totalAfter}`);
     await logAgentAccess(ctx, a, req, 'qty_report', 200);
     return { ok: true, traceId: a.traceId, data: { baselineId: bl.id, totalAfter } };
+    });
   });
 
   app.post('/api/agent/v1/progress/units/:code/media', async (req, reply) => {
@@ -2358,6 +2424,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
   app.post('/api/agent/v1/plan/items', async (req, reply) => {
     const a = await authenticateAgentKey(ctx, req, reply, true);
     if (!a) return;
+    return executeWithIdempotency(a, req, reply, async () => {
     const b = (req.body || {}) as Record<string, unknown>;
     const batchId = String(b.batchId || '').trim();
     if (!batchId) return sendAgentError(reply, 400, 'VALIDATION_FAILED', 'batchId 不能为空', a.traceId);
@@ -2378,11 +2445,13 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
     await auditAgentWrite(ctx, a, '新增', 'plan_item', id, `新增计划排程明细 ${String(b.workUnitCode || id)}`);
     await logAgentAccess(ctx, a, req, 'plan_create', 200);
     return { ok: true, traceId: a.traceId, data: { id } };
+    });
   });
 
   app.post('/api/agent/v1/plan/items/batch', async (req, reply) => {
     const a = await authenticateAgentKey(ctx, req, reply, true);
     if (!a) return;
+    return executeWithIdempotency(a, req, reply, async () => {
     const b = (req.body || {}) as { batchId?: string; items?: Array<Record<string, unknown>> };
     const batchId = String(b.batchId || '').trim();
     const items = Array.isArray(b.items) ? b.items : [];
@@ -2408,6 +2477,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
     await auditAgentWrite(ctx, a, '新增', 'plan_item', batch.id, `批量录入 ${ids.length} 条计划明细`);
     await logAgentAccess(ctx, a, req, 'plan_batch', 200);
     return { ok: true, traceId: a.traceId, data: { inserted: ids.length, ids } };
+    });
   });
 
   app.patch('/api/agent/v1/plan/items/:id', async (req, reply) => {
@@ -2443,6 +2513,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
   app.post('/api/agent/v1/ledgers/:resourceType', async (req, reply) => {
     const a = await authenticateAgentKey(ctx, req, reply, true);
     if (!a) return;
+    return executeWithIdempotency(a, req, reply, async () => {
     const { resourceType } = req.params as { resourceType: string };
     if (!ALLOWED_LEDGER_RESOURCES.has(resourceType)) {
       return sendAgentError(reply, 400, 'VALIDATION_FAILED', `不支持的台账类型: ${resourceType}`, a.traceId);
@@ -2484,11 +2555,13 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
     await auditAgentWrite(ctx, a, '新增', resourceType, id, `新增台账记录「${title}」`);
     await logAgentAccess(ctx, a, req, 'ledger', 200);
     return { ok: true, traceId: a.traceId, data: { id, sectionId } };
+    });
   });
 
   app.post('/api/agent/v1/ledgers/:resourceType/batch', async (req, reply) => {
     const a = await authenticateAgentKey(ctx, req, reply, true);
     if (!a) return;
+    return executeWithIdempotency(a, req, reply, async () => {
     const { resourceType } = req.params as { resourceType: string };
     if (!ALLOWED_LEDGER_RESOURCES.has(resourceType)) {
       return sendAgentError(reply, 400, 'VALIDATION_FAILED', `不支持的台账类型: ${resourceType}`, a.traceId);
@@ -2545,6 +2618,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
     await auditAgentWrite(ctx, a, '新增', resourceType, ids[0], `批量新增 ${ids.length} 条台账记录`);
     await logAgentAccess(ctx, a, req, 'ledger_batch', 200);
     return { ok: true, traceId: a.traceId, data: { inserted: ids.length, ids } };
+    });
   });
 
   async function handleLedgerUpdate(req: FastifyRequest, reply: FastifyReply) {
@@ -2666,6 +2740,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
   app.post('/api/agent/v1/changes/commit', async (req, reply) => {
     const a = await authenticateAgentKey(ctx, req, reply, true);
     if (!a) return;
+    return executeWithIdempotency(a, req, reply, async () => {
     const b = (req.body || {}) as Record<string, unknown>;
     const title = String(b.title || '').trim();
     if (!title) return sendAgentError(reply, 400, 'VALIDATION_FAILED', 'title 不能为空', a.traceId);
@@ -2687,6 +2762,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
       const e = err as { statusCode?: number; code?: string; message?: string };
       return sendAgentError(reply, e.statusCode || 500, e.code || 'INTERNAL_ERROR', e.message || '变更提交失败', a.traceId);
     }
+    });
   });
 
   app.patch('/api/agent/v1/changes/:id/audit', async (req, reply) => {

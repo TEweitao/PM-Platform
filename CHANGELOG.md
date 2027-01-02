@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.17] - 2027-01-02
+
+基于 `v0.8.13` 第三轮开放 Agent API 全覆盖专项测试报告工程化改进 #1。
+
+### Added
+- **高频写接口支持可选 `Idempotency-Key` 24h 幂等去重**（`apps/server/src/modules/agent-api.ts`、`apps/server/src/app.ts`）：
+  - 覆盖 `POST /plan/items`、`/plan/items/batch`、`/ledgers/:resourceType`、`/ledgers/:resourceType/batch`、`/progress/qty/report`、`/changes/commit`、`/insights/brief/submit`；
+  - 相同 Key 且相同请求体回放原 `2xx` 响应并附加 `X-Idempotent-Replayed: true`；不同请求体返回 `409 IDEMPOTENCY_CONFLICT`。
+
 ## [v0.8.16] - 2027-01-02
 
 基于 `v0.8.13` 第三轮开放 Agent API 全覆盖专项测试报告安全缺陷 #3（中危）修复。

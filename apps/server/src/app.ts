@@ -109,6 +109,7 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<{ app: Fasti
     'Deprecation',
     'Sunset',
     'X-Agent-Replaced-By',
+    'X-Idempotent-Replayed',
   ].join(', ');
 
   app.addHook('onSend', async (req, reply, payload) => {

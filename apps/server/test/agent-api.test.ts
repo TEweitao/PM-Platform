@@ -802,4 +802,52 @@ describe('PM-Platform 开放 Agent API v0.8.0 全量契约验收', () => {
     expect(patchPubBySec1.statusCode).toBe(403);
     expect(patchPubBySec1.json().code).toBe('FORBIDDEN_SCOPE');
   });
+
+  it('13. 写接口支持 Idempotency-Key 24h 幂等去重与冲突检测 (v0.8.17)', async () => {
+    const batchRow = await appCtx.ctx.db.queryOne<{ id: string }>(
+      'SELECT id FROM plan_batches WHERE project_id = ? LIMIT 1',
+      [projectId],
+    );
+    expect(batchRow?.id).toBeTruthy();
+
+    const idemKey = `idem-test-${Date.now()}`;
+    const payloadA = {
+      batchId: batchRow!.id,
+      workUnitCode: unit1Code,
+      workUnitName: '幂等测试任务',
+      plannedDays: 5,
+    };
+    const r1 = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/agent/v1/plan/items',
+      headers: { 'x-api-key': rwAllKey, 'idempotency-key': idemKey },
+      payload: payloadA,
+    });
+    const r2 = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/agent/v1/plan/items',
+      headers: { 'x-api-key': rwAllKey, 'idempotency-key': idemKey },
+      payload: payloadA,
+    });
+    expect(r1.statusCode).toBe(200);
+    expect(r2.statusCode).toBe(200);
+    expect(r2.json().data.id).toBe(r1.json().data.id);
+    expect(r2.headers['x-idempotent-replayed']).toBe('true');
+
+    const countRow = await appCtx.ctx.db.queryOne<{ cnt: number }>(
+      'SELECT COUNT(*) AS cnt FROM plan_items WHERE id = ?',
+      [r1.json().data.id],
+    );
+    expect(Number(countRow?.cnt)).toBe(1);
+
+    // 相同 Idempotency-Key 更换不同请求体应返回 409 IDEMPOTENCY_CONFLICT
+    const rConflict = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/agent/v1/plan/items',
+      headers: { 'x-api-key': rwAllKey, 'idempotency-key': idemKey },
+      payload: { ...payloadA, plannedDays: 99 },
+    });
+    expect(rConflict.statusCode).toBe(409);
+    expect(rConflict.json().code).toBe('IDEMPOTENCY_CONFLICT');
+  });
 });
