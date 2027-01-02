@@ -28,7 +28,7 @@ function readRootPackageVersion(): string {
       // 忽略单个候选路径读取异常
     }
   }
-  return '0.8.12';
+  return '0.8.13';
 }
 
 /** 平台主版本（单一事实源，同时作为 X-Platform-Version 与 X-Agent-API-Version） */
@@ -42,6 +42,11 @@ export const RELEASE_DATE = '2027-01-02';
 
 /** 最近 3 个版本变更摘要（供 /api/agent/v1/manifest 返回） */
 export const RECENT_CHANGES: Array<{ version: string; date: string; summary: string }> = [
+  {
+    version: '0.8.13',
+    date: '2027-01-02',
+    summary: 'applyPlanningDraftInternal 未传 sectionId 时优先选择关联单元唯一标段或首个施工类标段（避开编码靠前的监理标段 J01），PlanningView 放宽跨标段批次自动展示条件。',
+  },
   {
     version: '0.8.12',
     date: '2027-01-02',

@@ -67,7 +67,6 @@ const profile = ref<{
 
 const skills = ref<PlanningSkillDef[]>([]);
 const batches = ref<PlanBatchRecord[]>([]);
-const projectLevelBatches = computed(() => batches.value.filter((b) => !b.sectionId));
 const currentBatch = ref<PlanBatchRecord | null>(null);
 const currentItems = ref<PlanItemRecord[]>([]);
 
@@ -341,7 +340,7 @@ async function loadScoped() {
 
   const active = bRes.find((b) => b.status === 'active' && (!selectedSectionId.value || b.sectionId === selectedSectionId.value))
     || bRes.find((b) => !selectedSectionId.value || b.sectionId === selectedSectionId.value);
-  if (!active && selectedSectionId.value && !userSelectedSection.value && bRes.some((b) => !b.sectionId)) {
+  if (!active && selectedSectionId.value && !userSelectedSection.value && bRes.length > 0) {
     selectedSectionId.value = '';
     await loadScoped();
     return;
@@ -656,19 +655,19 @@ function exportClassifyCsv() {
         <div v-if="!allGanttRows.length" class="gantt-empty">
           <h4>当前标段尚无施工规划</h4>
           <div
-            v-if="selectedSectionId && projectLevelBatches.length > 0"
+            v-if="selectedSectionId && batches.length > 0"
             class="card"
             style="margin-bottom: 12px; background: var(--brand-weak-2); border-color: var(--brand-weak); color: var(--text); display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px"
           >
             <span style="font-size: 13px">
-              当前标段暂无独立排期，但本项目已有 <strong>{{ projectLevelBatches.length }}</strong> 套项目级总控规划。
+              当前标段暂无独立排期，但本项目已有 <strong>{{ batches.length }}</strong> 套规划批次。
             </span>
             <button
               type="button"
               class="btn btn-sm btn-primary"
               @click="selectedSectionId = ''; userSelectedSection = true; userPickedSkill = false; loadScoped()"
             >
-              切换至全部标段查看总控规划
+              切换至全部标段查看现有规划
             </button>
           </div>
           <p>点击下方任意规划策略即可基于项目真实清单与作业单元一键生成草案，或在右侧与 AI 规划师多轮对话调整。</p>

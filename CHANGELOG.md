@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.13] - 2027-01-02
+
+基于 `v0.8.11` 回归复测报告残留问题 #2（低危）修复与全量文档同步。
+
+### Fixed
+- **项目级规划落库不再误挂监理标段且规划页自动展示现有批次**（`apps/server/src/modules/planning.ts`、`apps/web/src/views/PlanningView.vue`）：
+  - `applyPlanningDraftInternal` 未传 `sectionId` 时，优先选用草案关联作业单元所属唯一授权标段，其次优先选用首个 `section_type='施工'` 的授权标段，不再按编码顺序误挂到监理标段（如 `J01`）；
+  - `PlanningView.vue` 在首次进入且当前默认标段无批次、但本项目已有任何批次时自动切换至「全部授权标段（含项目总控）」，空态提示横幅同步放宽为 `batches.length > 0`。
+
+### Verified
+- `npm run typecheck`、`npm run build`、`npm test`：**51/51 PASS**（`platform.test.ts` 42/42 含 Test 16 零硬编码扫描与新增 Test 41–42、`agent-api.test.ts` 9/9）。
+- 隔离端口 `http://127.0.0.1:3023` 生产构建 HTTP 实测通过（临时 `DATA_DIR`/`SQLITE_PATH`，测后已清理）：`GET /api/version` 返回 `0.8.13`；创建含 `J01(监理)` + `S01(施工)` 的项目后未传 `sectionId` 执行 `apply-draft` 精准落库到 `S01`（`landedOnS01: true, landedOnJ01: false`）。
+
 ## [v0.8.12] - 2027-01-02
 
 基于 `v0.8.11` 回归复测报告残留问题 #1（中危）修复。

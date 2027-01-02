@@ -1,5 +1,10 @@
 # PM-Platform 开发与知识演进日志 (Append-Only)
 
+## [2027-01-02] fix | 发布 v0.8.12–v0.8.13（v0.8.11 回归复测 2 项残留问题闭环）
+- 基于 `v0.8.11` 回归复测报告定位并关闭全部 2 项残留问题：
+  - **v0.8.12**（中危残留 #1）：`apps/server/src/modules/planning.ts` 提高 `agent-plan` `max_tokens` 至 `4096`、补充精简输出硬约束，并在 `finish_reason="length"` 或 JSON 截断时自动以 `6144` 精简重试 1 次，新增 Test 41 mock fetch 回归校验。
+  - **v0.8.13**（低危残留 #2）：`apps/server/src/modules/planning.ts` 修复 `applyPlanningDraftInternal` 未指定 `sectionId` 时误挂到字典序靠前的监理标段（如 `J01`）问题，优先选择关联单元唯一标段或首个施工类标段；`apps/web/src/views/PlanningView.vue` 放宽默认空态自动切换至「全部授权标段（含项目总控）」条件；新增 Test 42 回归校验。
+
 ## [2027-01-02] fix | 发布 v0.8.6–v0.8.11（第二轮真实 DeepSeek Agent 专项报告 2 缺陷 + 4 优化逐项闭环）
 - 按方案 2 将 6 项改动拆分为 6 个独立提交（`v0.8.6`–`v0.8.11`）：
   - **v0.8.6**（Bug #1）：`apps/server/src/modules/planning.ts` 补齐 `agent-plan` 提示词/payload 枚举声明，新增 `normalizeLlmPlanningDraft` 归一化兜底与脱敏 `fallbackReason`。

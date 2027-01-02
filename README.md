@@ -2,18 +2,18 @@
 
 > 零外部依赖开箱即用 · 三层精细权限与标段隔离 · 文档签章 2.0 · 通用施工规划 · 10 类正交驾驶舱 · 开放 Agent API · 全站深色主题 · Docker 一键独立部署
 
-[![Version: v0.8.11](https://img.shields.io/badge/Version-v0.8.11-orange.svg)](CHANGELOG.md)
+[![Version: v0.8.13](https://img.shields.io/badge/Version-v0.8.13-orange.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22%20(推荐%2024%2B)-339933.svg)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x%20Monorepo-3178C6.svg)](tsconfig.base.json)
 
 PM-Platform 是一套前后端同源一体、完全解耦的通用型工程项目管理平台。无论是市政、房建、机电、信息化改造还是多标段代建工程，均可在空白状态下直接新建项目并自定义作业单元称呼、属性字段与工程量清单（BOQ）结构，结合可编排驾驶舱与 Agent 辅助能力实现工程全生命周期数字化管控。
 
-## 当前版本说明（v0.8.11）
+## 当前版本说明（v0.8.13）
 
-**v0.8.6–v0.8.11** 基于 `v0.8.5` 第二轮真实 DeepSeek Agent 深度专项测试报告逐项修复 2 个产品缺陷与 4 项工具编排/交互优化（1 项改动 = 末位修订号 +1）：AI 规划师首次生成枚举与归一化兜底（`v0.8.6`）、`agent-plan` 纳入 `ai_call_logs` 监控（`v0.8.7`）、`uncompletedOnly` 未完工筛选与 CSV 导出（`v0.8.8`）、`draft_dashboard_widget` 显式 `widgetType` 与柱状图正则修复（`v0.8.9`）、规划页自动衔接项目级总控批次（`v0.8.10`）、`query_boq`/`list_doc_templates` 工具指引优化（`v0.8.11`）：
+**v0.8.12–v0.8.13** 基于 `v0.8.11` 回归复测报告关闭全部 2 项残留问题：AI 规划师 `max_tokens` 由 `2400` 扩容至 `4096` 并支持截断时 `6144` 自动精简重试（`v0.8.12`）；项目级规划落库优先挂靠施工标段（避开编码靠前的监理标段 `J01`）且规划页自动展示现有批次（`v0.8.13`）：
 
-| 维度 | v0.8.11 已交付能力 | 说明 |
+| 维度 | v0.8.13 已交付能力 | 说明 |
 |---|---|---|
 | **底座、权限与开放生态** | SQLite/PG 双驱动（**41 张表**）、三层精细权限、**开放 `/api/agent/v1/*` 六大能力域 SSOT 注册表（含 `GET /api/version`、`GET /manifest`、双源 CDC、严校验导出、后台 SSOT 预览与版本观测）**、外部云表格/Webhook 同步、零硬编码门禁 | 单轨版本号跟随主版本，Token AES-256-GCM 加密 + SSRF 防护 + 多项目/标段双重隔离 |
 | **工程业务与施工规划** | 动态单元/BOQ、一图一档（仅取最新生效计划 + 清洗占位问题）、照片水印、月结核验、文档签章 2.0、AI 规划师 + WBS 横道图 + 7 套内置 Skill 存档与恢复 + 显性参数配置 + 通用就绪检查 | 支持 CPM 关键路径、流水施工、并行批排、倒排拉动 4 法 |
@@ -166,7 +166,7 @@ npm run typecheck
 # 生产全量构建
 npm run build
 
-# 运行全链路自动化集成测试（40 项平台场景 + 9 大类开放 Agent API 验收测试，含 Test 16 零硬编码静态扫描门禁）
+# 运行全链路自动化集成测试（42 项平台场景 + 9 大类开放 Agent API 验收测试，含 Test 16 零硬编码静态扫描门禁）
 npm test
 ```
 
@@ -195,7 +195,9 @@ npm test
 | **`v0.8.8`** | `analyze_units_by_boq`、`export_dataset_csv` 与离线助手新增 `uncompletedOnly` 未完工筛选，并补齐 `source="units"` 过滤一致性 |
 | **`v0.8.9`** | `draft_dashboard_widget` 支持显式 `widgetType` / `orientation` 参数，修复「柱状图表」因单字 `表` 误匹配为 `summary_table` |
 | **`v0.8.10`** | 工程规划页自动衔接项目级总控规划批次并在空态卡片提供一键切换按钮 |
-| **`v0.8.11`** | **优化 `query_boq` 批量查询指引与 `list_doc_templates` 已发布（`is_active=1`）提示，完成第二轮 Agent 专项验收闭环** |
+| **`v0.8.11`** | 优化 `query_boq` 批量查询指引与 `list_doc_templates` 已发布（`is_active=1`）提示，完成第二轮 Agent 专项验收闭环 |
+| **`v0.8.12`** | AI 规划师 `max_tokens` 由 `2400` 提升至 `4096`，补充精简输出硬约束并在长度截断时以 `6144` 自动精简重试 1 次 |
+| **`v0.8.13`** | **项目级规划 `apply-draft` 优先落库至施工标段（避开监理标段 `J01`），`PlanningView` 自动展示跨标段现有批次** |
 
 本项目遵循严格 **SemVer 2.0.0** 与**零硬编码通用性硬约束**（核心源码严禁出现硬编码密钥、个人路径、个人邮箱及私有云域名，由 `platform.test.ts` Test 16 自动化静态门禁持续验收），详情参见 [CONTRIBUTING.md](CONTRIBUTING.md)、[wiki/topics/roadmap.md](wiki/topics/roadmap.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 

@@ -389,10 +389,45 @@ export async function applyPlanningDraftInternal(
 
   let targetSecId = String(input.sectionId || input.draft.sectionId || '').trim();
   if (!targetSecId) {
-    const secs = await ctx.db.query<{ id: string }>('SELECT id FROM sections WHERE project_id = ? ORDER BY code ASC', [projectId]);
-    const allowed = secs.find((s) => sectionScopes.includes('ALL') || sectionScopes.includes(s.id));
-    if (!allowed) throw new Error('400:请先创建或指定授权标段');
-    targetSecId = allowed.id;
+    const secs = await ctx.db.query<{ id: string; section_type: string }>(
+      'SELECT id, section_type FROM sections WHERE project_id = ? ORDER BY code ASC',
+      [projectId],
+    );
+    const allowedSecs = secs.filter((s) => sectionScopes.includes('ALL') || sectionScopes.includes(s.id));
+    if (!allowedSecs.length) throw new Error('400:请先创建或指定授权标段');
+
+    // 若草案关联了作业单元，且全部关联单元归属同一授权标段，则优先落到该标段
+    const unitCodes = Array.from(
+      new Set(
+        (input.draft.tasks || [])
+          .map((t) => String(t.workUnitCode || '').trim())
+          .filter(Boolean),
+      ),
+    );
+    if (unitCodes.length > 0) {
+      const unitRows = await ctx.db.query<{ code: string; section_id: string | null }>(
+        'SELECT code, section_id FROM work_units WHERE project_id = ?',
+        [projectId],
+      );
+      const codeSet = new Set(unitCodes);
+      const secIdSet = new Set(
+        unitRows
+          .filter((u) => codeSet.has(u.code) && u.section_id)
+          .map((u) => String(u.section_id)),
+      );
+      if (secIdSet.size === 1) {
+        const onlySecId = Array.from(secIdSet)[0];
+        if (allowedSecs.some((s) => s.id === onlySecId)) {
+          targetSecId = onlySecId;
+        }
+      }
+    }
+
+    // 否则优先选择首个“施工”类授权标段，避免挂靠到编码排序靠前的监理标段（如 J01）
+    if (!targetSecId) {
+      const preferred = allowedSecs.find((s) => s.section_type === '施工') || allowedSecs[0];
+      targetSecId = preferred.id;
+    }
   }
   if (!sectionScopes.includes('ALL') && !sectionScopes.includes(targetSecId)) {
     throw new Error('403:无权写入非授权标段的施工规划');

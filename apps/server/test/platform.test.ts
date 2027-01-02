@@ -3018,4 +3018,60 @@ describe('PM-Platform 核心闭环集成测试', () => {
       await appCtx.ctx.configCenter.saveConfig('ai', origAiCfg, 'test-restore');
     }
   });
+
+  it('42. apply-draft 未指定标段时优先落库至施工标段，避免挂靠监理标段 J01 (v0.8.13)', async () => {
+    const pRes = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/v1/projects',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        code: 'V0813-PLAN',
+        name: '监理排序优先测试工程',
+        initialSections: [
+          { code: 'J01', name: '全过程监理', sectionType: '监理', contractAmount: 1000000 },
+          { code: 'S01', name: '土建施工一标', sectionType: '施工', contractAmount: 20000000 },
+        ],
+      },
+    });
+    expect(pRes.statusCode).toBe(200);
+    const pId = pRes.json().data.id as string;
+    const secs = await appCtx.ctx.db.query<{ id: string; code: string }>(
+      'SELECT id, code FROM sections WHERE project_id = ?',
+      [pId],
+    );
+    const j01Id = secs.find((s) => s.code === 'J01')?.id;
+    const s01Id = secs.find((s) => s.code === 'S01')?.id;
+    expect(j01Id).toBeDefined();
+    expect(s01Id).toBeDefined();
+
+    const applyRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${pId}/planning/apply-draft`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        lockAsBaseline: true,
+        draft: {
+          name: '项目级总控规划',
+          planLevel: 'master',
+          method: 'cpm_wbs',
+          skillId: 'skill_cpm_building',
+          startDate: '2027-02-01',
+          rationale: '验证默认落库至施工标段',
+          risks: [],
+          tasks: [
+            { taskKey: 'T1', name: '准备阶段', groupName: '前期', durationDays: 5, predecessors: [] },
+            { taskKey: 'T2', name: '主体阶段', groupName: '主体', durationDays: 15, predecessors: [{ key: 'T1', type: 'FS', lagDays: 0 }] },
+          ],
+        },
+      },
+    });
+    expect(applyRes.statusCode).toBe(200);
+    const batchId = applyRes.json().data.batchId as string;
+    const batchRow = await appCtx.ctx.db.queryOne<{ section_id: string }>(
+      'SELECT section_id FROM plan_batches WHERE id = ?',
+      [batchId],
+    );
+    expect(batchRow?.section_id).toBe(s01Id);
+    expect(batchRow?.section_id).not.toBe(j01Id);
+  });
 });
