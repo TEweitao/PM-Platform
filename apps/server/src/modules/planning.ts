@@ -158,6 +158,43 @@ export function normalizeLlmPlanningDraft(
   return obj;
 }
 
+/** 写入 ai_call_logs 调用监控流水（供 /api/v1/system/ai-stats 聚合规划师调用量、耗时与回退率） */
+async function recordPlanningAiLog(
+  ctx: AppContext,
+  entry: {
+    projectId: string;
+    userId: string;
+    mode: string;
+    model: string;
+    skillId: string;
+    durationMs: number;
+    ok: boolean;
+    errorMsg?: string;
+  },
+) {
+  try {
+    await ctx.db.run(
+      `INSERT INTO ai_call_logs (id, project_id, user_id, scene, mode, model, tools_json, duration_ms, ok, error_msg, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        crypto.randomUUID(),
+        entry.projectId,
+        entry.userId,
+        'planning',
+        entry.mode,
+        entry.model,
+        JSON.stringify(entry.skillId ? [entry.skillId] : []),
+        entry.durationMs,
+        entry.ok ? 1 : 0,
+        entry.errorMsg || '',
+        nowTimestamp(),
+      ],
+    );
+  } catch {
+    // 监控记录失败不阻断规划返回
+  }
+}
+
 function addDays(dateStr: string, days: number): string {
   const base = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? new Date(`${dateStr}T00:00:00Z`) : new Date();
   base.setUTCDate(base.getUTCDate() + Math.round(days));
@@ -1376,6 +1413,7 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
     const { projectId } = req.params as { projectId: string };
     const auth = await requireProjectModule(ctx, req, reply, projectId, 'progress', 'read');
     if (!auth) return;
+    const startMs = Date.now();
 
     const b = (req.body || {}) as {
       sectionId?: string;
@@ -1396,6 +1434,16 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
     if (b.message?.trim()) {
       const guard = inspectPromptSecurity(b.message, proj?.name);
       if (!guard.allowed) {
+        await recordPlanningAiLog(ctx, {
+          projectId,
+          userId: auth.user.id,
+          mode: 'guard_blocked',
+          model: 'ai-guard',
+          skillId: b.skillId || '',
+          durationMs: Date.now() - startMs,
+          ok: true,
+          errorMsg: `${guard.category}: ${guard.reason}`.slice(0, 180),
+        });
         return reply.code(400).send({ ok: false, code: 'PROMPT_BLOCKED', msg: guard.refusalReply });
       }
     }
@@ -1526,6 +1574,17 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
 
     const readiness = await evaluateProjectReadiness(ctx, projectId, auth.access.sectionScopes, settings, b.sectionId);
     const rdByCode = new Map(readiness.units.map((u) => [u.workUnitCode, u.readiness]));
+
+    await recordPlanningAiLog(ctx, {
+      projectId,
+      userId: auth.user.id,
+      mode: usedAi ? 'llm' : 'local_fallback',
+      model: usedAi ? aiCfg.model : 'local-rules',
+      skillId: selectedSkill.id,
+      durationMs: Date.now() - startMs,
+      ok: true,
+      errorMsg: fallbackReason,
+    });
 
     return {
       ok: true,

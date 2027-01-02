@@ -2766,4 +2766,35 @@ describe('PM-Platform 核心闭环集成测试', () => {
       expect(parsed.data.tasks[1].predecessors[0]).toEqual({ key: 'T1', type: 'FS', lagDays: 2 });
     }
   });
+
+  it('38. AI 规划师 agent-plan 调用纳入 ai_call_logs 监控统计 (v0.8.7)', async () => {
+    const planRes = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/planning/agent-plan`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        skillId: 'skill_cpm_building',
+        planLevel: 'phase',
+        message: '生成一版规划草案用于监控验证',
+      },
+    });
+    expect(planRes.statusCode).toBe(200);
+
+    const statsRes = await appCtx.app.inject({
+      method: 'GET',
+      url: '/api/v1/system/ai-stats',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(statsRes.statusCode).toBe(200);
+    const logs = statsRes.json().data.logs as Array<{
+      scene: string;
+      mode: string;
+      tools: string[];
+      duration_ms: number;
+    }>;
+    const planLog = logs.find((l) => l.scene === 'planning');
+    expect(planLog).toBeDefined();
+    expect(planLog?.tools).toContain('skill_cpm_building');
+    expect(planLog?.duration_ms).toBeGreaterThanOrEqual(0);
+  });
 });

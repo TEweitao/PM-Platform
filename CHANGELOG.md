@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.7] - 2027-01-02
+
+基于 `v0.8.5` 第二轮真实 DeepSeek Agent 深度专项测试报告缺陷 Bug #2 修复。
+
+### Added
+- **AI 规划师 `agent-plan` 调用纳入 `ai_call_logs` 监控统计**（`apps/server/src/modules/planning.ts`）：记录 `scene: 'planning'`、`mode`（`llm` / `local_fallback` / `guard_blocked`）、所用 `skillId`、耗时与脱敏回退原因，自动汇入 `GET /api/v1/system/ai-stats`。
+
 ## [v0.8.6] - 2027-01-02
 
 基于 `v0.8.5` 第二轮真实 DeepSeek Agent 深度专项测试报告缺陷 Bug #1 修复。

@@ -28,7 +28,7 @@ function readRootPackageVersion(): string {
       // 忽略单个候选路径读取异常
     }
   }
-  return '0.8.6';
+  return '0.8.7';
 }
 
 /** 平台主版本（单一事实源，同时作为 X-Platform-Version 与 X-Agent-API-Version） */
@@ -42,6 +42,11 @@ export const RELEASE_DATE = '2027-01-02';
 
 /** 最近 3 个版本变更摘要（供 /api/agent/v1/manifest 返回） */
 export const RECENT_CHANGES: Array<{ version: string; date: string; summary: string }> = [
+  {
+    version: '0.8.7',
+    date: '2027-01-02',
+    summary: 'AI 规划师 agent-plan 调用全量写入 ai_call_logs（scene="planning"），纳入 /api/v1/system/ai-stats 监控与回退率统计。',
+  },
   {
     version: '0.8.6',
     date: '2027-01-02',
