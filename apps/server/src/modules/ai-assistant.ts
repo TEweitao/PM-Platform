@@ -642,7 +642,10 @@ async function runLocalFallbackChat(
     const out = await executeToolCall(ctx, projectId, access, settings, 'query_boq', {}, attachmentCtx);
     toolTrace.push({ tool: 'query_boq', label: out.label, ok: true, summary: out.summary });
     const items = (out.resultForLlm.items as Array<Record<string, unknown>>) || [];
-    const lines = items.slice(0, 8).map((b) => `- \`${b.code}\` ${b.name}（${b.unit}，单价 ¥${b.unit_price}）`);
+    const lines = items.slice(0, 8).map((b) => {
+      const price = Number(b.unitPrice ?? b.unit_price ?? 0);
+      return `- \`${b.code}\` ${b.name}（${b.unit}，单价 ¥${Number.isFinite(price) ? price.toLocaleString('zh-CN') : 0}）`;
+    });
     return {
       reply: `### 工程量清单检索（共 ${out.resultForLlm.total} 项，展示前 8 项）\n${lines.join('\n')}`,
       drafts,

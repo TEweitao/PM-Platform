@@ -2676,6 +2676,17 @@ describe('PM-Platform 核心闭环集成测试', () => {
     expect(boqCsv.json().data.exports).toHaveLength(1);
     expect(boqCsv.json().data.exports[0].fileName).toContain('boq');
 
+    const boqAsk = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/ai/chat`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { message: '查询工程量清单单价' },
+    });
+    expect(boqAsk.statusCode).toBe(200);
+    expect(boqAsk.json().data.mode).toBe('local_fallback');
+    expect(boqAsk.json().data.reply).not.toContain('undefined');
+    expect(boqAsk.json().data.reply).toContain('¥500');
+
     const statsOnly = await appCtx.app.inject({
       method: 'POST',
       url: `/api/v1/projects/${projectAId}/ai/chat`,

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.4] - 2027-01-02
+
+基于 `v0.8.1` 全量离线端到端（E2E）测试报告缺陷 Bug #3 修复。
+
+### Fixed
+- **修复 AI 助手离线 `local_fallback` 清单检索单价渲染为 `¥undefined` 的缺陷**（`apps/server/src/modules/ai-assistant.ts`）：`query_boq` 无 `unitCode` 返回 `listBoqCatalog` 的驼峰字段 `unitPrice`，统一兼容 `b.unitPrice ?? b.unit_price ?? 0` 并使用千分位格式化显示。
+
 ## [v0.8.3] - 2027-01-02
 
 基于 `v0.8.1` 全量离线端到端（E2E）测试报告缺陷 Bug #2 修复。

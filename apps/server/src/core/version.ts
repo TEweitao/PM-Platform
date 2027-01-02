@@ -28,7 +28,7 @@ function readRootPackageVersion(): string {
       // 忽略单个候选路径读取异常
     }
   }
-  return '0.8.3';
+  return '0.8.4';
 }
 
 /** 平台主版本（单一事实源，同时作为 X-Platform-Version 与 X-Agent-API-Version） */
@@ -42,6 +42,11 @@ export const RELEASE_DATE = '2027-01-02';
 
 /** 最近 3 个版本变更摘要（供 /api/agent/v1/manifest 返回） */
 export const RECENT_CHANGES: Array<{ version: string; date: string; summary: string }> = [
+  {
+    version: '0.8.4',
+    date: '2027-01-02',
+    summary: '修复 AI 助手离线 local_fallback 清单检索回复读取蛇形字段 unit_price 导致单价渲染为 ¥undefined 的缺陷。',
+  },
   {
     version: '0.8.3',
     date: '2027-01-02',
