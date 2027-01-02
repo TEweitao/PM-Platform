@@ -28,7 +28,7 @@ function readRootPackageVersion(): string {
       // 忽略单个候选路径读取异常
     }
   }
-  return '0.8.2';
+  return '0.8.3';
 }
 
 /** 平台主版本（单一事实源，同时作为 X-Platform-Version 与 X-Agent-API-Version） */
@@ -42,6 +42,11 @@ export const RELEASE_DATE = '2027-01-02';
 
 /** 最近 3 个版本变更摘要（供 /api/agent/v1/manifest 返回） */
 export const RECENT_CHANGES: Array<{ version: string; date: string; summary: string }> = [
+  {
+    version: '0.8.3',
+    date: '2027-01-02',
+    summary: 'AI 助手离线 local_fallback 新增跨表统计与旁路 CSV 导出卡片（exports）支持，并修复查询/导出语句误触进度草稿问题。',
+  },
   {
     version: '0.8.2',
     date: '2027-01-02',

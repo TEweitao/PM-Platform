@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.3] - 2027-01-02
+
+基于 `v0.8.1` 全量离线端到端（E2E）测试报告缺陷 Bug #2 修复。
+
+### Added
+- **AI 助手离线 `local_fallback` 支持跨表统计与旁路 CSV 导出卡片**（`apps/server/src/modules/ai-assistant.ts`）：`runLocalFallbackChat` 与 `guard_blocked` 统一返回 `exports: AiExportCard[]`；新增 CSV 导出与纯跨表统计意图匹配（按标段/区域/阶段联动 `analyze_units_by_boq` 与 `export_dataset_csv`），在无外部 LLM 网关时也可渲染 Markdown 汇总表与可下载 UTF-8 BOM CSV 卡片。
+
+### Fixed
+- **修复离线查询/导出语句误触进度更新草稿**（`apps/server/src/modules/ai-assistant.ts`）：为 `unit_progress` 草稿规则增加排除词，避免「按标段统计已完工区段」「导出已完工区段CSV」被误判为阶段推进操作。
+
 ## [v0.8.2] - 2027-01-02
 
 基于 `v0.8.1` 全量离线端到端（E2E）测试报告缺陷 Bug #1 修复。

@@ -2632,4 +2632,67 @@ describe('PM-Platform 核心闭环集成测试', () => {
     expect(emptySecByLimited.statusCode).toBe(403);
     expect(emptySecByLimited.json().code).toBe('FORBIDDEN_SCOPE');
   });
+
+  it('36. 离线 AI 助手支持跨表统计与旁路 CSV 导出 (v0.8.3)', async () => {
+    resetRateLimiter();
+
+    const statsAndCsv = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/ai/chat`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { message: '按标段统计作业区段完工情况并导出CSV' },
+    });
+    expect(statsAndCsv.statusCode).toBe(200);
+    const d1 = statsAndCsv.json().data as {
+      mode: string;
+      reply: string;
+      exports: Array<{ fileName: string; csvContent: string; rowCount: number }>;
+    };
+    expect(d1.mode).toBe('local_fallback');
+    expect(d1.exports).toHaveLength(1);
+    expect(d1.exports[0].fileName.endsWith('.csv')).toBe(true);
+    expect(d1.exports[0].csvContent.startsWith('\uFEFF')).toBe(true);
+    expect(d1.exports[0].rowCount).toBeGreaterThanOrEqual(2);
+    expect(d1.reply).toContain('|');
+    expect(d1.reply).not.toContain('undefined');
+
+    const unitsCsv = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/ai/chat`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { message: '导出全部作业区段清单CSV' },
+    });
+    expect(unitsCsv.statusCode).toBe(200);
+    expect(unitsCsv.json().data.exports).toHaveLength(1);
+    expect(unitsCsv.json().data.exports[0].rowCount).toBeGreaterThanOrEqual(2);
+
+    const boqCsv = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/ai/chat`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { message: '导出工程量清单CSV' },
+    });
+    expect(boqCsv.statusCode).toBe(200);
+    expect(boqCsv.json().data.exports).toHaveLength(1);
+    expect(boqCsv.json().data.exports[0].fileName).toContain('boq');
+
+    const statsOnly = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/ai/chat`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { message: '按标段统计已完工区段' },
+    });
+    expect(statsOnly.statusCode).toBe(200);
+    expect(statsOnly.json().data.drafts).toHaveLength(0);
+    expect(statsOnly.json().data.reply).toContain('跨表统计汇总');
+
+    const statsAll = await appCtx.app.inject({
+      method: 'POST',
+      url: `/api/v1/projects/${projectAId}/ai/chat`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { message: '按标段统计作业区段情况' },
+    });
+    expect(statsAll.statusCode).toBe(200);
+    expect(statsAll.json().data.reply).toContain('|');
+  });
 });

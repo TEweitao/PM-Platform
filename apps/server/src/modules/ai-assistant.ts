@@ -169,13 +169,36 @@ async function runLocalFallbackChat(
 ): Promise<{
   reply: string;
   drafts: AiDraftCard[];
+  exports: AiExportCard[];
   candidates: AiCandidateItem[];
   toolTrace: AiToolTraceItem[];
 }> {
   const text = message.trim();
   const drafts: AiDraftCard[] = [];
+  const exports: AiExportCard[] = [];
   let candidates: AiCandidateItem[] = [];
   const toolTrace: AiToolTraceItem[] = [];
+
+  const buildAnalysisMarkdownTable = (res: Record<string, unknown>, groupBy: string[]): string => {
+    const groups = (res.groups as Array<{
+      key: string;
+      unitCount: number;
+      completedCount: number;
+      estimatedAmount: number;
+    }>) || [];
+    const dimLabel =
+      groupBy[0] === 'region'
+        ? '区域'
+        : groupBy[0] === 'stage' || groupBy[0] === 'currentStage'
+          ? '当前阶段'
+          : '标段';
+    const header = `| ${dimLabel} | 总数 | 已完工 | 完工率 | 估算造价(元) |\n|---|---:|---:|---:|---:|`;
+    const body = groups.map((g) => {
+      const rate = g.unitCount > 0 ? ((g.completedCount / g.unitCount) * 100).toFixed(1) : '0.0';
+      return `| ${g.key} | ${g.unitCount} | ${g.completedCount} | ${rate}% | ¥${Number(g.estimatedAmount || 0).toLocaleString('zh-CN')} |`;
+    });
+    return groups.length ? [header, ...body].join('\n') : '暂无匹配统计数据。';
+  };
 
   // 1. 识别写意图（生成两段式草稿卡片）
   if (/会议|纪要|协调会|待办/.test(text) && writableKinds.includes('meeting_bundle')) {
@@ -197,6 +220,7 @@ async function runLocalFallbackChat(
     return {
       reply: '已为您整理**会议纪要与决议待办草稿**（当前使用内置本地解析模式）。请核对下方卡片内容并按需增改，确认无误后点击 **「确认提交」** 落库。',
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
@@ -223,6 +247,7 @@ async function runLocalFallbackChat(
     return {
       reply: `已为您起草 **${isBreach ? '违约通知书' : '监理通知书'}** 草稿，请在下方卡片核对条款、金额与事实描述后点击 **「确认提交」**。`,
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
@@ -245,6 +270,7 @@ async function runLocalFallbackChat(
     return {
       reply: '已起草**工程变更申请**，请核对估算金额与所属标段后点击 **「确认提交」**。',
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
@@ -265,6 +291,7 @@ async function runLocalFallbackChat(
     return {
       reply: `已结合本项目画像与推荐规划 Skill 生成结构化 **施工规划草案**。\n点击 **「确认提交」** 即可落库为基准计划并联动横道图与序时曲线，或前往「施工规划」工作台进行多轮对话精调。`,
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
@@ -281,7 +308,7 @@ async function runLocalFallbackChat(
       ...batches.map((b) => `  - **${b.name}**（V${b.baseline_version || 1} · ${b.method} · ${b.start_date} ~ ${b.end_date}）`),
       `- 作业单元开工就绪度：就绪 **${rd?.ready ?? 0}** / 预警 **${rd?.warn ?? 0}** / 阻滞 **${rd?.blocked ?? 0}**（共 ${rd?.total ?? 0}）`,
     ];
-    return { reply: lines.join('\n'), drafts, candidates, toolTrace };
+    return { reply: lines.join('\n'), drafts, exports, candidates, toolTrace };
   }
 
   if (/反馈|报\s*bug|报错|提建议|优化建议|权限申请/i.test(text) && writableKinds.includes('user_feedback')) {
@@ -305,6 +332,7 @@ async function runLocalFallbackChat(
     return {
       reply: '已为您起草**用户反馈工单**，确认分类与描述后点击 **「确认提交」** 即可生成工单号并通知管理员。',
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
@@ -319,6 +347,7 @@ async function runLocalFallbackChat(
         ? sections.map((s) => `### ${s.chapterTitle}\n${s.content}\n\n> ${s.accessHint}`).join('\n\n')
         : '暂未在手册中找到直接匹配章节，可点击顶栏「手册与反馈」浏览完整 10 章目录或直接提交反馈。',
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
@@ -339,6 +368,7 @@ async function runLocalFallbackChat(
     return {
       reply: '已为您整理**每日速报草稿**，请补充所属标段与后续计划后点击 **「确认提交」**。',
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
@@ -359,6 +389,7 @@ async function runLocalFallbackChat(
     return {
       reply: '已为您起草**作业单元卡点登记**卡片，请核对严重度与关联编码后点击 **「确认提交」**。',
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
@@ -385,6 +416,7 @@ async function runLocalFallbackChat(
     return {
       reply: '已为您起草**个人定时任务**卡片，请核对周期与执行时间后点击 **「确认提交」**。',
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
@@ -406,6 +438,7 @@ async function runLocalFallbackChat(
       return {
         reply: '已为您匹配文档模板并生成跳转卡片，点击 **「确认提交」** 后可直接跳转至可视化盖章工坊。',
         drafts,
+        exports,
         candidates,
         toolTrace,
       };
@@ -419,6 +452,7 @@ async function runLocalFallbackChat(
           ? `当前项目共启用 **${list.length}** 个文档模板：\n` + list.map((t) => `- **[${t.format.toUpperCase()}]** ${t.name}（${t.category}）`).join('\n')
           : '当前项目暂无启用的文档模板，可前往「文档与签章」导入或加载内置样板。',
         drafts,
+        exports,
         candidates,
         toolTrace,
       };
@@ -431,12 +465,18 @@ async function runLocalFallbackChat(
     return {
       reply: String(out.resultForLlm.markdownText || '暂无日报数据。'),
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
   }
 
-  if (/推进|标记|已完工|已验收|已竣工|开工/.test(text) && /把|将|区段|单元|推进|标记/.test(text) && writableKinds.includes('unit_progress')) {
+  if (
+    /推进|标记|已完工|已验收|已竣工|开工/.test(text) &&
+    /把|将|区段|单元|推进|标记/.test(text) &&
+    !/导出|下载|csv|统计|汇总|查询|列出|有多少/i.test(text) &&
+    writableKinds.includes('unit_progress')
+  ) {
     const stages = settings.stageConfig?.stages || [];
     const targetStage = stages.find((st) => text.includes(st)) || '已完工';
     const cleanedKw = text
@@ -463,6 +503,7 @@ async function runLocalFallbackChat(
           ? '已生成阶段推进确认卡片，请核对目标阶段与日期后点击 **「确认提交」**。'
           : String(out.resultForLlm.msg || '未找到匹配的作业单元，请换用更具体的编码或名称。'),
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
@@ -483,12 +524,104 @@ async function runLocalFallbackChat(
     return {
       reply: '已为您生成总览看板卡片草稿，点击 **「确认提交」** 即可追加到本项目默认总览驾驶舱。',
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
   }
 
   // 2. 查数意图
+  // 2a. CSV 导出意图（支持跨表统计联动 + 旁路导出卡片）
+  if (
+    /(导出|下载|生成).{0,18}(csv|表格|明细表|汇总表|清单表)|csv/i.test(text) &&
+    readTools.includes('export_dataset_csv')
+  ) {
+    const completedOnly = /已完工|已完成|仅完工|只看完工/.test(text);
+    const wantsStats = /按标段|按区域|按阶段|分标段|统计|汇总|完工情况/.test(text);
+    let source: 'ledger' | 'boq' | 'unit_boq_analysis' | 'units' = 'units';
+    if (/台账|合同|保函|许可|会议|监理|变更/.test(text) && !/区段|单元|工程量|清单/.test(text)) {
+      source = 'ledger';
+    } else if (/工程量清单|清单字典|清单目录|单价/.test(text) && !/区段|单元|标段|完工|进度/.test(text)) {
+      source = 'boq';
+    } else if (/按标段|按区域|按阶段|分标段|统计|汇总|完工|工程量|清单/.test(text)) {
+      source = 'unit_boq_analysis';
+    }
+
+    const parts: string[] = [];
+    if (source === 'unit_boq_analysis' && wantsStats && readTools.includes('analyze_units_by_boq')) {
+      const groupBy = /按区域/.test(text) ? ['region'] : /按阶段/.test(text) ? ['stage'] : ['sectionCode'];
+      const anaOut = await executeToolCall(
+        ctx,
+        projectId,
+        access,
+        settings,
+        'analyze_units_by_boq',
+        { groupBy, completedOnly },
+        attachmentCtx,
+      );
+      toolTrace.push({ tool: 'analyze_units_by_boq', label: anaOut.label, ok: true, summary: anaOut.summary });
+      const unitLabel = settings.unitLabel || '作业单元';
+      const matchedCount = Number(anaOut.resultForLlm.matchedUnitCount || 0);
+      parts.push(
+        `### ${unitLabel}跨表统计汇总（匹配 ${matchedCount} 个）\n${buildAnalysisMarkdownTable(anaOut.resultForLlm, groupBy)}`,
+      );
+    }
+
+    const expOut = await executeToolCall(
+      ctx,
+      projectId,
+      access,
+      settings,
+      'export_dataset_csv',
+      { source, completedOnly },
+      attachmentCtx,
+    );
+    if (expOut.exportCard) exports.push(expOut.exportCard);
+    toolTrace.push({ tool: 'export_dataset_csv', label: expOut.label, ok: true, summary: expOut.summary });
+
+    const card = expOut.exportCard;
+    parts.push(
+      card
+        ? `已生成 CSV 导出文件：**${card.fileName}**（${card.summary}），请点击下方导出卡片下载。`
+        : '未能生成导出文件，请检查当前账号数据权限后重试。',
+    );
+    return {
+      reply: parts.join('\n\n'),
+      drafts,
+      exports,
+      candidates,
+      toolTrace,
+    };
+  }
+
+  // 2b. 纯跨表聚合统计意图（不带导出）
+  if (
+    /(按标段|按区域|按阶段|分标段|各标段.{0,6}(统计|汇总|完工情况)|统计.{0,10}(区段|单元|完工)|汇总.{0,10}(区段|单元|完工))/.test(text) &&
+    readTools.includes('analyze_units_by_boq')
+  ) {
+    const completedOnly = /已完工|已完成|仅完工|只看完工/.test(text);
+    const groupBy = /按区域/.test(text) ? ['region'] : /按阶段/.test(text) ? ['stage'] : ['sectionCode'];
+    const anaOut = await executeToolCall(
+      ctx,
+      projectId,
+      access,
+      settings,
+      'analyze_units_by_boq',
+      { groupBy, completedOnly },
+      attachmentCtx,
+    );
+    toolTrace.push({ tool: 'analyze_units_by_boq', label: anaOut.label, ok: true, summary: anaOut.summary });
+    const unitLabel = settings.unitLabel || '作业单元';
+    const matchedCount = Number(anaOut.resultForLlm.matchedUnitCount || 0);
+    return {
+      reply: `### ${unitLabel}跨表统计汇总（匹配 ${matchedCount} 个）\n${buildAnalysisMarkdownTable(anaOut.resultForLlm, groupBy)}`,
+      drafts,
+      exports,
+      candidates,
+      toolTrace,
+    };
+  }
+
   if (/结算|预付|实付|抵扣/.test(text) && readTools.includes('query_settlement')) {
     const out = await executeToolCall(ctx, projectId, access, settings, 'query_settlement', {}, attachmentCtx);
     toolTrace.push({ tool: 'query_settlement', label: out.label, ok: true, summary: out.summary });
@@ -499,6 +632,7 @@ async function runLocalFallbackChat(
     return {
       reply: `### 标段预付款与结算概况\n${lines.join('\n') || '暂无标段结算数据'}`,
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
@@ -512,6 +646,7 @@ async function runLocalFallbackChat(
     return {
       reply: `### 工程量清单检索（共 ${out.resultForLlm.total} 项，展示前 8 项）\n${lines.join('\n')}`,
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
@@ -525,6 +660,7 @@ async function runLocalFallbackChat(
     return {
       reply: `### 台账记录汇总（共 ${out.resultForLlm.total} 条）\n${lines.join('\n') || '暂无台账记录'}`,
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
@@ -545,6 +681,7 @@ async function runLocalFallbackChat(
         alertLines.length ? `\n**近期预警与待办（${alertList.length} 项）**：\n${alertLines.join('\n')}` : '\n当前无待处理到期预警。',
       ].join('\n'),
       drafts,
+      exports,
       candidates,
       toolTrace,
     };
@@ -553,6 +690,7 @@ async function runLocalFallbackChat(
   return {
     reply: '当前您的账号在本项目暂未开通查询能力，或可前往「系统配置中心 → Agent 配置中心」配置外部大模型解锁全自由语义对话。',
     drafts,
+    exports,
     candidates,
     toolTrace,
   };
@@ -660,6 +798,7 @@ export function registerAiAssistantRoutes(app: FastifyInstance, ctx: AppContext)
             blocked: true,
             blockCategory: guard.category,
             drafts: [],
+            exports: [],
             candidates: [],
             toolTrace: [],
             mode: 'guard_blocked',
