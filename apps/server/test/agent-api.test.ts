@@ -651,4 +651,48 @@ describe('PM-Platform 开放 Agent API v0.8.0 全量契约验收', () => {
     expect(badJson.json().msg).toBeTruthy();
     expect(badJson.json().message).toBeTruthy();
   });
+
+  it('10. analytics/units 与 analytics/export 同步支持 uncompletedOnly 过滤 (v0.8.14)', async () => {
+    const allRes = await appCtx.app.inject({
+      method: 'GET',
+      url: '/api/agent/v1/analytics/units?includeRows=true',
+      headers: { 'x-api-key': roAllKey },
+    });
+    const doneRes = await appCtx.app.inject({
+      method: 'GET',
+      url: '/api/agent/v1/analytics/units?includeRows=true&completedOnly=true',
+      headers: { 'x-api-key': roAllKey },
+    });
+    const undoneRes = await appCtx.app.inject({
+      method: 'GET',
+      url: '/api/agent/v1/analytics/units?includeRows=true&uncompletedOnly=true',
+      headers: { 'x-api-key': roAllKey },
+    });
+    expect(allRes.statusCode).toBe(200);
+    expect(undoneRes.statusCode).toBe(200);
+    const total = allRes.json().data.matchedUnitCount as number;
+    const done = doneRes.json().data.matchedUnitCount as number;
+    const undone = undoneRes.json().data.matchedUnitCount as number;
+    expect(done + undone).toBe(total);
+
+    // 平铺参数传 uncompletedOnly
+    const expFlat = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/agent/v1/analytics/export',
+      headers: { 'x-api-key': roAllKey },
+      payload: { target: 'units', format: 'json', uncompletedOnly: true },
+    });
+    expect(expFlat.statusCode).toBe(200);
+    expect(expFlat.json().data.rowCount).toBe(undone);
+
+    // params 嵌套传 uncompletedOnly
+    const expNested = await appCtx.app.inject({
+      method: 'POST',
+      url: '/api/agent/v1/analytics/export',
+      headers: { 'x-api-key': roAllKey },
+      payload: { target: 'units', format: 'json', params: { uncompletedOnly: true } },
+    });
+    expect(expNested.statusCode).toBe(200);
+    expect(expNested.json().data.rowCount).toBe(undone);
+  });
 });

@@ -120,7 +120,7 @@ export const AGENT_ENDPOINT_REGISTRY: AgentEndpointMeta[] = [
     access: 'ro',
     sinceVersion: '0.8.0',
     summary: '作业单元 × 清单 × 进度 × 计划 × 图纸宽表交叉筛选与分组（GET）',
-    keyParams: ['sectionCodes', 'stages', 'stageGroup', 'includeAny', 'includeAll', 'exclude', 'only', 'onlyMode', 'hasIssue', 'issueKeyword', 'withDrawings', 'fieldFilters', 'groupBy', 'includeRows', 'limit', 'offset'],
+    keyParams: ['sectionCodes', 'stages', 'stageGroup', 'completedOnly', 'uncompletedOnly', 'includeAny', 'includeAll', 'exclude', 'only', 'onlyMode', 'hasIssue', 'issueKeyword', 'withDrawings', 'fieldFilters', 'groupBy', 'includeRows', 'limit', 'offset'],
   },
   {
     id: 'analytics.unitsPost',
@@ -132,7 +132,7 @@ export const AGENT_ENDPOINT_REGISTRY: AgentEndpointMeta[] = [
     readonlyPostAllowed: true,
     sinceVersion: '0.7.0',
     summary: '作业单元 × 清单宽表交叉筛选、集合判定与共现诊断（只读 POST 白名单）',
-    keyParams: ['sectionCodes', 'stages', 'stageGroup', 'completedOnly', 'includeAny', 'includeAll', 'exclude', 'only', 'onlyMode', 'fieldFilters', 'groupBy', 'includeRows'],
+    keyParams: ['sectionCodes', 'stages', 'stageGroup', 'completedOnly', 'uncompletedOnly', 'includeAny', 'includeAll', 'exclude', 'only', 'onlyMode', 'fieldFilters', 'groupBy', 'includeRows'],
   },
   {
     id: 'analytics.ledgerGet',

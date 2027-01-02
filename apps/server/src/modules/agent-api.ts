@@ -94,6 +94,7 @@ const EXPORT_UNITS_FLAT_KEYS = new Set([
   'stages',
   'stageGroup',
   'completedOnly',
+  'uncompletedOnly',
   'region',
   'keyword',
   'includeAny',
@@ -1039,6 +1040,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
         stages: parseStringListStrict(raw.stages, 'stages'),
         stageGroup: raw.stageGroup ? String(raw.stageGroup) : undefined,
         completedOnly: raw.completedOnly === true || raw.completedOnly === 'true' || raw.completedOnly === '1',
+        uncompletedOnly: raw.uncompletedOnly === true || raw.uncompletedOnly === 'true' || raw.uncompletedOnly === '1',
         region: raw.region ? String(raw.region) : undefined,
         keyword: raw.keyword ? String(raw.keyword) : undefined,
         includeAny: parseStringListStrict(raw.includeAny, 'includeAny'),
@@ -1211,6 +1213,7 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
           stages: parseStringListStrict(innerParams.stages, 'stages'),
           stageGroup: innerParams.stageGroup ? String(innerParams.stageGroup) : undefined,
           completedOnly: innerParams.completedOnly === true || innerParams.completedOnly === 'true',
+          uncompletedOnly: innerParams.uncompletedOnly === true || innerParams.uncompletedOnly === 'true' || innerParams.uncompletedOnly === '1',
           region: innerParams.region ? String(innerParams.region) : undefined,
           keyword: innerParams.keyword ? String(innerParams.keyword) : undefined,
           includeAny: parseStringListStrict(innerParams.includeAny, 'includeAny'),
@@ -1327,10 +1330,12 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
     if (!a) return;
     const { settings } = await loadProjectAndSettings(ctx, a.apiKey.projectId);
     const q = (req.query || {}) as { format?: string };
-    const body = (req.body || {}) as UnitBoqAnalysisQuery & { fileName?: string };
+    const body = (req.body || {}) as UnitBoqAnalysisQuery & { fileName?: string; uncompletedOnly?: boolean | string; completedOnly?: boolean | string };
     const maxRows = Math.min(Math.max(Number(body.limit) || 2000, 1), 5000);
     const result = await analyzeUnitsByBoq(ctx, a.apiKey.projectId, a.access, settings, {
       ...body,
+      completedOnly: body.completedOnly === true || body.completedOnly === 'true' || String(body.completedOnly) === '1',
+      uncompletedOnly: body.uncompletedOnly === true || body.uncompletedOnly === 'true' || String(body.uncompletedOnly) === '1',
       includeRows: true,
       limit: maxRows,
       offset: 0,

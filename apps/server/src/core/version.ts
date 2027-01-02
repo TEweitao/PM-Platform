@@ -28,7 +28,7 @@ function readRootPackageVersion(): string {
       // 忽略单个候选路径读取异常
     }
   }
-  return '0.8.13';
+  return '0.8.14';
 }
 
 /** 平台主版本（单一事实源，同时作为 X-Platform-Version 与 X-Agent-API-Version） */
@@ -42,6 +42,11 @@ export const RELEASE_DATE = '2027-01-02';
 
 /** 最近 3 个版本变更摘要（供 /api/agent/v1/manifest 返回） */
 export const RECENT_CHANGES: Array<{ version: string; date: string; summary: string }> = [
+  {
+    version: '0.8.14',
+    date: '2027-01-02',
+    summary: '开放 Agent API 的 analytics/units、analytics/export（平铺/嵌套）与 legacy export/units.csv 同步支持 uncompletedOnly 未完工筛选。',
+  },
   {
     version: '0.8.13',
     date: '2027-01-02',

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.14] - 2027-01-02
+
+基于 `v0.8.13` 第三轮开放 Agent API 全覆盖专项测试报告缺陷 Bug #1（中危）修复。
+
+### Fixed
+- **开放 API `analytics/units` 与 `analytics/export` 同步支持 `uncompletedOnly`**（`apps/server/src/modules/agent-api.ts`、`apps/server/src/modules/agent-docs.ts`）：
+  - 在 `EXPORT_UNITS_FLAT_KEYS`、`handleAnalyticsUnits`、`POST /analytics/export`（`target="units"`）及 legacy `POST /export/units.csv` 透传 `uncompletedOnly` 参数，并同步更新注册表 `keyParams`。
+
 ## [v0.8.13] - 2027-01-02
 
 基于 `v0.8.11` 回归复测报告残留问题 #2（低危）修复与全量文档同步。
