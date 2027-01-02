@@ -449,6 +449,27 @@ export function buildOpenAiTools(readTools: AgentReadToolKey[], writableKinds: A
           properties: {
             replaceDraftId: { type: 'string' },
             prompt: { type: 'string', description: '对要生成看板卡片的数据口径、分组和图形表达的完整描述' },
+            widgetType: {
+              type: 'string',
+              enum: [
+                'bar_chart',
+                'pie_donut',
+                'trend_line',
+                'kpi_card',
+                'gauge_ring',
+                'progress_bar',
+                'gantt_timeline',
+                'schedule_curve',
+                'alert_feed',
+                'summary_table',
+              ],
+              description: '期望的图表组件类型；当用户明确指定“柱状图/饼图/折线图/表格”等图形时务必显式传入',
+            },
+            orientation: {
+              type: 'string',
+              enum: ['vertical', 'horizontal'],
+              description: '柱状图方向（仅 widgetType="bar_chart" 时生效，可选）',
+            },
           },
           required: ['prompt'],
         },
@@ -1330,10 +1351,28 @@ export async function executeToolCall(
 
   if (toolName === 'draft_dashboard_widget') {
     const prompt = String(args.prompt || '').trim();
+    const validWidgetTypes = [
+      'bar_chart',
+      'pie_donut',
+      'trend_line',
+      'kpi_card',
+      'gauge_ring',
+      'progress_bar',
+      'gantt_timeline',
+      'schedule_curve',
+      'alert_feed',
+      'summary_table',
+    ];
+    const rawType = String(args.widgetType || '').trim();
+    const preferredType = validWidgetTypes.includes(rawType) ? (rawType as never) : undefined;
+    const rawOrient = String(args.orientation || '').trim();
+    const preferredOrientation = rawOrient === 'vertical' || rawOrient === 'horizontal' ? rawOrient : undefined;
     const widget = buildLocalFallbackWidget(prompt, {
       unitLabel: settings.unitLabel,
       unitFields: settings.unitFields,
       boqFields: settings.boqFields,
+      preferredType,
+      preferredOrientation,
     });
     const draft: AiDraftCard = {
       draftId: makeDraftId(String(args.replaceDraftId || '')),

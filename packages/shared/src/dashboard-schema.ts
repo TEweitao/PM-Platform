@@ -338,7 +338,13 @@ export const QUERY_ENTITY_CATALOG: QueryEntityMeta[] = [
  */
 export function buildLocalFallbackWidget(
   prompt: string,
-  context: { unitLabel?: string; unitFields?: CustomFieldDef[]; boqFields?: CustomFieldDef[] } = {},
+  context: {
+    unitLabel?: string;
+    unitFields?: CustomFieldDef[];
+    boqFields?: CustomFieldDef[];
+    preferredType?: DashboardWidgetType;
+    preferredOrientation?: 'vertical' | 'horizontal';
+  } = {},
 ): DashboardWidgetConfig {
   const text = (prompt || '').trim();
   const unitLabel = context.unitLabel || '作业单元';
@@ -376,13 +382,30 @@ export function buildLocalFallbackWidget(
   } else if (/甘特|时间轴|工期|排期/.test(text)) {
     type = 'gantt_timeline';
     colSpan = 12;
-  } else if (/表|明细|列表|矩阵/.test(text)) {
+  } else if (/柱状|条形|直方|bar/i.test(text)) {
+    type = 'bar_chart';
+    visual.orientation = /横向|水平|条形/.test(text) ? 'horizontal' : 'vertical';
+    colSpan = 6;
+  } else if (/明细|列表|矩阵|数据表|汇总表|统计表|表格/.test(text)) {
     type = 'summary_table';
     colSpan = 6;
   } else {
     type = 'bar_chart';
     visual.orientation = /纵向|竖向|垂直|柱状/.test(text) ? 'vertical' : 'horizontal';
     colSpan = 6;
+  }
+
+  if (context.preferredType) {
+    type = context.preferredType;
+    if (type === 'kpi_card' || type === 'gauge_ring') colSpan = 3;
+    else if (type === 'gantt_timeline' || type === 'schedule_curve') colSpan = 12;
+    else colSpan = 6;
+    if (type === 'bar_chart' && context.preferredOrientation) {
+      visual.orientation = context.preferredOrientation;
+    }
+    if (type === 'pie_donut' && visual.donut === undefined) {
+      visual.donut = !/实心饼/.test(text);
+    }
   }
 
   // 2. 识别数据实体与聚合口径

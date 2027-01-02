@@ -2870,4 +2870,59 @@ describe('PM-Platform 核心闭环集成测试', () => {
     expect(chatRes.statusCode).toBe(200);
     expect(chatRes.json().data.exports[0].rowCount).toBe(undoneCnt);
   });
+
+  it('40. draft_dashboard_widget 支持显式 widgetType 并修复柱状图表误判为表格 (v0.8.9)', async () => {
+    const allAccess = {
+      projectId: projectAId,
+      roleCode: 'owner_admin' as const,
+      sectionScopes: ['ALL'],
+      permissions: {
+        dashboard: { read: true, write: true },
+        boq: { read: true, write: true },
+        progress: { read: true, write: true },
+        ledger: { read: true, write: true },
+        milestones: { read: true, write: true },
+        settlement: { read: true, write: true },
+        notice: { read: true, write: true },
+        admin: { read: true, write: true },
+      },
+    };
+    const emptyCtx = { fromAttachment: false, sourceNames: [], attachmentIds: [] };
+    const settings = { unitLabel: '作业单元' } as never;
+
+    const barAuto = await executeToolCall(
+      appCtx.ctx,
+      projectAId,
+      allAccess,
+      settings,
+      'draft_dashboard_widget',
+      { prompt: '生成一张按标段展示估算造价的柱状图表' },
+      emptyCtx,
+    );
+    expect((barAuto.draft?.data as { widget: { type: string } }).widget.type).toBe('bar_chart');
+
+    const pieExplicit = await executeToolCall(
+      appCtx.ctx,
+      projectAId,
+      allAccess,
+      settings,
+      'draft_dashboard_widget',
+      { prompt: '按阶段统计分布', widgetType: 'pie_donut' },
+      emptyCtx,
+    );
+    expect((pieExplicit.draft?.data as { widget: { type: string } }).widget.type).toBe('pie_donut');
+
+    const barVertical = await executeToolCall(
+      appCtx.ctx,
+      projectAId,
+      allAccess,
+      settings,
+      'draft_dashboard_widget',
+      { prompt: '各标段合同对比', widgetType: 'bar_chart', orientation: 'vertical' },
+      emptyCtx,
+    );
+    const wBar = (barVertical.draft?.data as { widget: { type: string; visual?: { orientation?: string } } }).widget;
+    expect(wBar.type).toBe('bar_chart');
+    expect(wBar.visual?.orientation).toBe('vertical');
+  });
 });

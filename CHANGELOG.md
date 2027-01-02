@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.9] - 2027-01-02
+
+基于 `v0.8.5` 第二轮真实 DeepSeek Agent 深度专项测试报告工具编排优化 #2。
+
+### Added
+- **`draft_dashboard_widget` 支持显式 `widgetType` 与 `orientation` 参数**（`packages/shared/src/dashboard-schema.ts`、`apps/server/src/modules/ai-tools.ts`）：允许 LLM 直接指定组件类型与柱状图方向。
+
+### Fixed
+- **修复「柱状图表」「报表」因单字 `表` 被误判为 `summary_table`**（`packages/shared/src/dashboard-schema.ts`）：提升 `bar_chart` 匹配优先级并收紧表格正则。
+
 ## [v0.8.8] - 2027-01-02
 
 基于 `v0.8.5` 第二轮真实 DeepSeek Agent 深度专项测试报告工具编排优化 #1。
