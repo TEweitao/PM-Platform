@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.10] - 2027-01-02
+
+基于 `v0.8.5` 第二轮真实 DeepSeek Agent 深度专项测试报告交互优化 #3。
+
+### Fixed
+- **工程规划页自动衔接项目级总控规划批次**（`apps/web/src/views/PlanningView.vue`）：
+  - 首次进入默认选中首个施工标段时，若该标段无独立排期但本项目已存在项目级总控批次（`sectionId` 为空），自动切换至「全部授权标段（含项目总控）」并加载激活计划；
+  - 手动切换至无独立排期的标段时，空态卡片明确提示已有项目级总控规划数量并提供一键切换按钮。
+
 ## [v0.8.9] - 2027-01-02
 
 基于 `v0.8.5` 第二轮真实 DeepSeek Agent 深度专项测试报告工具编排优化 #2。

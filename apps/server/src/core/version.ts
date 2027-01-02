@@ -28,7 +28,7 @@ function readRootPackageVersion(): string {
       // 忽略单个候选路径读取异常
     }
   }
-  return '0.8.9';
+  return '0.8.10';
 }
 
 /** 平台主版本（单一事实源，同时作为 X-Platform-Version 与 X-Agent-API-Version） */
@@ -42,6 +42,11 @@ export const RELEASE_DATE = '2027-01-02';
 
 /** 最近 3 个版本变更摘要（供 /api/agent/v1/manifest 返回） */
 export const RECENT_CHANGES: Array<{ version: string; date: string; summary: string }> = [
+  {
+    version: '0.8.10',
+    date: '2027-01-02',
+    summary: '工程规划页首次进入若默认标段无排期但存在项目级总控批次，自动切换至全部授权标段并在空态提供一键跳转引导。',
+  },
   {
     version: '0.8.9',
     date: '2027-01-02',
