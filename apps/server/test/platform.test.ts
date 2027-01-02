@@ -15,6 +15,8 @@ import { checkExternalUrlSafety, resetRateLimiter } from '../src/core/ai-guard.j
 import { detectAndCleanLeakedToolTags } from '../src/modules/ai-assistant.js';
 import { executeToolCall } from '../src/modules/ai-tools.js';
 import { serializeToolOutput } from '../src/modules/unit-analytics.js';
+import { normalizeLlmPlanningDraft } from '../src/modules/planning.js';
+import { PlanningDraftSchema } from '@pmp/shared';
 
 describe('PM-Platform 核心闭环集成测试', () => {
   let tmpDir: string;
@@ -2713,5 +2715,55 @@ describe('PM-Platform 核心闭环集成测试', () => {
     const icoBuf = await fs.readFile(path.join(webPublicDir, 'favicon.ico'));
     expect(icoBuf.length).toBeGreaterThan(22);
     expect([...icoBuf.subarray(0, 4)]).toEqual([0x00, 0x00, 0x01, 0x00]);
+  });
+
+  it('37. AI 规划师 LLM 草案归一化兜底：修复 method 简称与缺失枚举导致 Zod 回退 (v0.8.6)', () => {
+    const rawLlm = {
+      name: '示例房建关键路径计划',
+      planLevel: '主计划',
+      method: 'CPM',
+      skillId: '',
+      startDate: '2027/01/10',
+      rationale: '按关键路径法编排',
+      risks: ['雨季影响', ''],
+      tasks: [
+        {
+          taskKey: 'T1',
+          name: '准备阶段',
+          groupName: '',
+          workUnitCode: null,
+          durationDays: 10.6,
+          predecessors: [],
+        },
+        {
+          taskKey: 'T2',
+          name: '主体施工',
+          groupName: '主体分部',
+          workUnitCode: 'U-01',
+          durationDays: '20',
+          predecessors: [{ key: 'T1', type: 'INVALID', lagDays: 2.4 }],
+        },
+      ],
+    };
+
+    const normalized = normalizeLlmPlanningDraft(rawLlm, {
+      name: '默认名称',
+      method: 'cpm_wbs',
+      skillId: 'skill_cpm_building',
+      planLevel: 'phase',
+      startDate: '2027-01-10',
+    });
+    const parsed = PlanningDraftSchema.safeParse(normalized);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.method).toBe('cpm_wbs');
+      expect(parsed.data.planLevel).toBe('phase');
+      expect(parsed.data.skillId).toBe('skill_cpm_building');
+      expect(parsed.data.startDate).toBe('2027-01-10');
+      expect(parsed.data.risks).toEqual(['雨季影响']);
+      expect(parsed.data.tasks[0].workUnitCode).toBeUndefined();
+      expect(parsed.data.tasks[0].durationDays).toBe(11);
+      expect(parsed.data.tasks[1].predecessors[0]).toEqual({ key: 'T1', type: 'FS', lagDays: 2 });
+    }
   });
 });

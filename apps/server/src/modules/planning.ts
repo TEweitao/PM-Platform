@@ -54,6 +54,110 @@ function safeJson<T>(raw: unknown, fallback: T): T {
   return fallback;
 }
 
+const VALID_PLANNING_METHODS: PlanningMethod[] = ['cpm_wbs', 'flow_section', 'parallel_batch', 'milestone_pull'];
+const VALID_PLAN_LEVELS: PlanLevel[] = ['master', 'phase', 'rolling'];
+
+/**
+ * 对 LLM 输出的施工规划草案进行枚举与边界归一化兜底，
+ * 避免模型输出 "CPM" 等简称或缺失可选默认字段导致 Zod 校验失败而静默回退。
+ */
+export function normalizeLlmPlanningDraft(
+  raw: unknown,
+  fallback: {
+    name: string;
+    method: PlanningMethod;
+    skillId: string;
+    planLevel: PlanLevel;
+    startDate: string;
+    sectionId?: string;
+  },
+): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const obj = { ...(raw as Record<string, unknown>) };
+
+  const rawMethod = String(obj.method || '').trim();
+  if ((VALID_PLANNING_METHODS as string[]).includes(rawMethod)) {
+    obj.method = rawMethod;
+  } else if (/flow|流水/i.test(rawMethod)) {
+    obj.method = 'flow_section';
+  } else if (/parallel|并行|批排/i.test(rawMethod)) {
+    obj.method = 'parallel_batch';
+  } else if (/pull|倒排|里程碑/i.test(rawMethod)) {
+    obj.method = 'milestone_pull';
+  } else if (/cpm|wbs|关键路径/i.test(rawMethod)) {
+    obj.method = 'cpm_wbs';
+  } else {
+    obj.method = fallback.method;
+  }
+
+  const rawLevel = String(obj.planLevel || '').trim();
+  obj.planLevel = (VALID_PLAN_LEVELS as string[]).includes(rawLevel) ? rawLevel : fallback.planLevel;
+
+  const rawSkillId = String(obj.skillId || '').trim();
+  obj.skillId = rawSkillId ? rawSkillId.slice(0, 64) : fallback.skillId;
+
+  const rawName = String(obj.name || '').trim();
+  obj.name = rawName ? rawName.slice(0, 100) : fallback.name;
+
+  const rawStart = String(obj.startDate || '').trim();
+  obj.startDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : fallback.startDate;
+
+  if (obj.sectionId === null || obj.sectionId === '') {
+    delete obj.sectionId;
+  } else if (obj.sectionId === undefined && fallback.sectionId) {
+    obj.sectionId = fallback.sectionId;
+  }
+
+  if (obj.targetEndDate === null || obj.targetEndDate === '') {
+    delete obj.targetEndDate;
+  }
+
+  obj.rationale = String(obj.rationale ?? '').slice(0, 1000);
+  obj.risks = Array.isArray(obj.risks)
+    ? obj.risks
+        .map((r) => String(r || '').trim().slice(0, 200))
+        .filter(Boolean)
+        .slice(0, 12)
+    : [];
+
+  if (Array.isArray(obj.tasks)) {
+    obj.tasks = obj.tasks.map((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+      const t = { ...(item as Record<string, unknown>) };
+      const durNum = Math.round(Number(t.durationDays));
+      t.durationDays = Number.isFinite(durNum) ? Math.min(Math.max(durNum, 1), 365) : 1;
+      const grp = String(t.groupName ?? '').trim();
+      t.groupName = grp ? grp.slice(0, 64) : '通用分部';
+      if (t.workUnitCode === null || String(t.workUnitCode ?? '').trim() === '') {
+        delete t.workUnitCode;
+      } else {
+        t.workUnitCode = String(t.workUnitCode).trim().slice(0, 64);
+      }
+      if (t.assignee === null || String(t.assignee ?? '').trim() === '') delete t.assignee;
+      if (t.remark === null || String(t.remark ?? '').trim() === '') delete t.remark;
+      t.predecessors = Array.isArray(t.predecessors)
+        ? t.predecessors
+            .filter((p) => p && typeof p === 'object' && !Array.isArray(p))
+            .slice(0, 10)
+            .map((p) => {
+              const pred = p as Record<string, unknown>;
+              const pType = String(pred.type || '').trim().toUpperCase();
+              const lag = Math.round(Number(pred.lagDays ?? 0));
+              return {
+                key: String(pred.key || '').trim().slice(0, 64),
+                type: pType === 'SS' ? 'SS' : 'FS',
+                lagDays: Number.isFinite(lag) ? Math.min(Math.max(lag, -30), 180) : 0,
+              };
+            })
+            .filter((p) => p.key.length > 0)
+        : [];
+      return t;
+    });
+  }
+
+  return obj;
+}
+
 function addDays(dateStr: string, days: number): string {
   const base = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? new Date(`${dateStr}T00:00:00Z`) : new Date();
   base.setUTCDate(base.getUTCDate() + Math.round(days));
@@ -1316,15 +1420,19 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
     let draft: PlanningDraftSpec | null = null;
     let assistantReply = '';
     let usedAi = false;
+    let fallbackReason = '';
 
     const aiCfg = await ctx.configCenter.getConfig('ai');
     const planningAiOn = settings.agent?.planningAgentEnabled !== false && aiCfg.enabled && aiCfg.baseUrl && aiCfg.apiKey;
     if (planningAiOn) {
       try {
+        const targetPlanLevel: PlanLevel = b.planLevel || 'phase';
+        const targetStartDate = b.startDate || profile.plannedStartDate;
         const promptParts = [
           selectedSkill.systemPrompt,
           settings.agent?.planningPromptHint ? `项目专属规划口径：${settings.agent.planningPromptHint}` : '',
           `请仅输出合法 JSON，严格匹配 Schema：{name, planLevel, method, skillId, startDate, targetEndDate?, rationale, risks:[], tasks:[{taskKey,name,groupName,workUnitCode?,durationDays,predecessors:[{key,type:"FS"|"SS",lagDays}],remark?}]}`,
+          `枚举硬约束：method 必须严格取 "cpm_wbs" | "flow_section" | "parallel_batch" | "milestone_pull" 之一（默认使用 "${selectedSkill.method}"）；planLevel 必须严格取 "master" | "phase" | "rolling" 之一（默认使用 "${targetPlanLevel}"）；skillId 必须填写 "${selectedSkill.id}"。`,
           `严禁编造不存在的 workUnitCode，只允许从给定 units[].code 中选取。日期与关键路径将由后端确定性 CPM 引擎重算。`,
         ].filter(Boolean).join('\n');
 
@@ -1341,8 +1449,13 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
                 role: 'user',
                 content: JSON.stringify({
                   userInstruction: b.message || `请按 ${selectedSkill.name} 生成施工规划`,
-                  planLevel: b.planLevel || 'phase',
-                  startDate: b.startDate || profile.plannedStartDate,
+                  selectedSkill: {
+                    id: selectedSkill.id,
+                    name: selectedSkill.name,
+                    method: selectedSkill.method,
+                  },
+                  planLevel: targetPlanLevel,
+                  startDate: targetStartDate,
                   methodParams,
                   profile: {
                     projectName: profile.projectName,
@@ -1366,15 +1479,29 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
           const j = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
           const text = String(j.choices?.[0]?.message?.content || '').trim();
           const jsonText = text.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
-          const parsed = PlanningDraftSchema.safeParse(JSON.parse(jsonText));
+          const normalized = normalizeLlmPlanningDraft(JSON.parse(jsonText), {
+            name: `${profile.projectName}-${selectedSkill.name}`,
+            method: selectedSkill.method,
+            skillId: selectedSkill.id,
+            planLevel: targetPlanLevel,
+            startDate: targetStartDate,
+            sectionId: b.sectionId,
+          });
+          const parsed = PlanningDraftSchema.safeParse(normalized);
           if (parsed.success) {
             draft = parsed.data;
             usedAi = true;
             assistantReply = `已通过 AI 模型结合「${selectedSkill.name}」生成结构化规划草案（共 ${draft.tasks.length} 项任务），并经后端 CPM 引擎完成日期与关键路径校验。`;
+          } else {
+            const firstErr = parsed.error.issues[0];
+            fallbackReason = `schema_validation_failed: ${firstErr?.path?.join('.') || 'root'} ${firstErr?.message || ''}`.slice(0, 180);
           }
+        } else {
+          fallbackReason = `http_${res.status}`;
         }
-      } catch {
+      } catch (err) {
         // AI 不可用或结构校验未过时自动回退本地确定性 Skill 引擎
+        fallbackReason = `error: ${(err as Error)?.message || 'unknown'}`.slice(0, 180);
       }
     }
 
@@ -1405,6 +1532,7 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
       data: {
         draft,
         usedAi,
+        fallbackReason: fallbackReason || undefined,
         skillUsed: { id: selectedSkill.id, name: selectedSkill.name, method: selectedSkill.method, isCustomized: Boolean(selectedSkill.isCustomized) },
         methodParams,
         schedule: {

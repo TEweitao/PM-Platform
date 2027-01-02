@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.6] - 2027-01-02
+
+基于 `v0.8.5` 第二轮真实 DeepSeek Agent 深度专项测试报告缺陷 Bug #1 修复。
+
+### Fixed
+- **修复 AI 规划师首次生成因提示词缺枚举导致 Zod 校验失败静默回退本地引擎**（`apps/server/src/modules/planning.ts`）：
+  - 在 `POST /api/v1/projects/:projectId/planning/agent-plan` 系统提示词与 `user` payload 中显式声明 `method` / `planLevel` 合法枚举与 `selectedSkill` 信息；
+  - 新增 `normalizeLlmPlanningDraft` 归一化兜底，兼容 `"CPM"` 等简称、缺失 `skillId`/`planLevel`、非规范 `startDate`/`predecessors.type` 及小数工期；
+  - 捕获并记录脱敏 `fallbackReason`（如 `schema_validation_failed` / `http_*` / `error`），避免静默吞错。
+
 ## [v0.8.5] - 2027-01-02
 
 基于 `v0.8.1` 全量离线端到端（E2E）测试报告观察项 #4 修复。

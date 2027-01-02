@@ -28,7 +28,7 @@ function readRootPackageVersion(): string {
       // 忽略单个候选路径读取异常
     }
   }
-  return '0.8.5';
+  return '0.8.6';
 }
 
 /** 平台主版本（单一事实源，同时作为 X-Platform-Version 与 X-Agent-API-Version） */
@@ -42,6 +42,11 @@ export const RELEASE_DATE = '2027-01-02';
 
 /** 最近 3 个版本变更摘要（供 /api/agent/v1/manifest 返回） */
 export const RECENT_CHANGES: Array<{ version: string; date: string; summary: string }> = [
+  {
+    version: '0.8.6',
+    date: '2027-01-02',
+    summary: '修复 AI 规划师首次生成因提示词缺少 method/planLevel 枚举导致的 Zod 校验失败与静默回退问题，新增 normalizeLlmPlanningDraft 归一化兜底与回退原因透传。',
+  },
   {
     version: '0.8.5',
     date: '2027-01-02',
