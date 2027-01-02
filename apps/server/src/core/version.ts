@@ -28,7 +28,7 @@ function readRootPackageVersion(): string {
       // 忽略单个候选路径读取异常
     }
   }
-  return '0.8.18';
+  return '0.8.19';
 }
 
 /** 平台主版本（单一事实源，同时作为 X-Platform-Version 与 X-Agent-API-Version） */
@@ -42,6 +42,11 @@ export const RELEASE_DATE = '2027-01-02';
 
 /** 最近 3 个版本变更摘要（供 /api/agent/v1/manifest 返回） */
 export const RECENT_CHANGES: Array<{ version: string; date: string; summary: string }> = [
+  {
+    version: '0.8.19',
+    date: '2027-01-02',
+    summary: '项目设置「开放 API 与监控」及成员列表将标段 UUID 映射为可读编码/名称，并为已过期 API Key 增加橙色「已过期」徽标，同步全站文档。',
+  },
   {
     version: '0.8.18',
     date: '2027-01-02',

@@ -373,6 +373,23 @@ async function saveUserOverrides() {
   store.toast('单用户权限微调已保存生效', 'ok');
 }
 
+function formatSectionScopes(scopes: string[]): string {
+  if (!Array.isArray(scopes) || !scopes.length) return '—';
+  return scopes
+    .map((sc) => {
+      if (sc === 'ALL') return '全部标段';
+      const found = sections.value.find((s) => s.id === sc || s.code === sc);
+      return found ? `${found.code} ${found.name}` : sc;
+    })
+    .join('、');
+}
+
+function isKeyExpired(k: { expiresAt?: string }): boolean {
+  if (!k.expiresAt) return false;
+  const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  return k.expiresAt.slice(0, 10) < today;
+}
+
 async function issueApiKey() {
   if (!newApiKey.name.trim()) return store.toast('请输入密钥名称', 'warn');
   const sectionScopes = newApiKey.scopeMode === 'ALL' ? ['ALL'] : newApiKey.sectionIds;
@@ -827,7 +844,7 @@ async function addClause() {
               <td>{{ m.username }}</td>
               <td>{{ m.unitName || '—' }}</td>
               <td>{{ roleLabelOf(m.roleCode) }}</td>
-              <td>{{ m.sectionScopes.join(', ') }}</td>
+              <td>{{ formatSectionScopes(m.sectionScopes) }}</td>
               <td><button class="btn btn-sm" @click="openUserOverrides(m)">权限微调</button></td>
             </tr>
           </tbody>
@@ -947,9 +964,13 @@ async function addClause() {
               <td><strong>{{ k.name }}</strong></td>
               <td><code>{{ k.keyPrefix }}</code></td>
               <td><span class="tag" :class="k.permissionMode === 'write' ? 'tag-warn' : 'tag-info'">{{ k.permissionMode }}</span></td>
-              <td>{{ k.sectionScopes.join(',') }}</td>
+              <td>{{ formatSectionScopes(k.sectionScopes) }}</td>
               <td class="num">{{ k.rateLimitPerMin }}/分</td>
-              <td><span class="tag" :class="k.enabled ? 'tag-ok' : ''">{{ k.enabled ? '启用' : '停用' }}</span></td>
+              <td>
+                <span v-if="!k.enabled" class="tag">停用</span>
+                <span v-else-if="isKeyExpired(k)" class="tag tag-warn" :title="`已于 ${k.expiresAt} 过期`">已过期</span>
+                <span v-else class="tag tag-ok">启用</span>
+              </td>
               <td style="display: flex; gap: 6px">
                 <button class="btn btn-sm" @click="copyAgentIntegrationDoc(k)">复制接入文档</button>
                 <button class="btn btn-sm" @click="toggleApiKey(k)">{{ k.enabled ? '停用' : '启用' }}</button>

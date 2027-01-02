@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.19] - 2027-01-02
+
+基于 `v0.8.13` 第三轮开放 Agent API 全覆盖专项测试报告 UI 改进 #3 与全量文档同步。
+
+### Improved
+- **「开放 API 与监控」与成员列表展示可读标段名称及已过期徽标**（`apps/web/src/views/ProjectAdminView.vue`）：
+  - 新增 `formatSectionScopes` 将 `'ALL'` 与标段 UUID 映射为「全部标段」或 `编码 名称`；
+  - 新增 `isKeyExpired`，对 `enabled && expiresAt < today` 的密钥渲染橙色「已过期」徽标并附带到期提示。
+
+### Verified
+- `npm run typecheck`、`npm run build`、`npm test`：**56/56 PASS**（`platform.test.ts` 42/42 含 Test 16 零硬编码静态扫描、`agent-api.test.ts` 14/14 含新增 Test 10–14）。
+- 隔离端口 `http://127.0.0.1:3024` 生产构建 HTTP 黑盒实测通过（临时 `DATA_DIR`/`SQLITE_PATH`，测后已清理）：`GET /api/version` 返回 `0.8.19`；`uncompletedOnly=true` 返回 `4`（导出同步为 `4`）；阶段回退默认返回 `400 INVALID_TRANSITION`、`allowRollback: true` 返回 `200`（`isRollback: true`）；单标段 Key 省略标段写台账返回 `403 FORBIDDEN_SCOPE`、传 `sectionCode: "S01"` 返回 `200`；重复 `Idempotency-Key` 返回同一 `id` 且携带 `X-Idempotent-Replayed: true`。
+
 ## [v0.8.18] - 2027-01-02
 
 基于 `v0.8.13` 第三轮开放 Agent API 全覆盖专项测试报告监控改进 #2。

@@ -25,10 +25,10 @@
    - 内置 AI 助手提供 **15 只读 + 11 草稿工具**，新增 `list_boq_catalog`（清单字典查询）、`analyze_units_by_boq`（跨表集合统计，支持 `includeAny`/`includeAll`/`exclude`/`only` 三口径与共现项诊断）及 `export_dataset_csv`（UTF-8 BOM CSV 旁路透传给前端卡片、仅传轻量元数据给 LLM、云端会话自动归档大文件）。
    - 工具循环达上限强制触发无 `tools` 兜底总结，并对输出执行 `<tool_call>`/`<tool_calls:...>` 裸协议标签检测清洗；工具返回统一经过 `serializeToolOutput` 预算裁剪（保证合法 JSON）。
 
-## 三、开放外部 Agent API（`/api/agent/v1/*`，单轨跟随平台主版本 `v0.8.13`）
+## 三、开放外部 Agent API（`/api/agent/v1/*`，单轨跟随平台主版本 `v0.8.19`）
 
 1. **单轨版本治理与响应头契约**
-   - 开源版不设独立 API 版本号，`X-Platform-Version` 与 `X-Agent-API-Version` 均统一输出平台主版本（`0.8.13`），`X-Agent-API-Major` 为 `1`（表达 URL 前缀 `/api/agent/v1`）。
+   - 开源版不设独立 API 版本号，`X-Platform-Version` 与 `X-Agent-API-Version` 均统一输出平台主版本（`0.8.19`），`X-Agent-API-Major` 为 `1`（表达 URL 前缀 `/api/agent/v1`）。
    - 免鉴权探测：`GET /api/version`；鉴权轻量清单：`GET /api/agent/v1/manifest`（含 SHA-256 前 12 位 `schemaHash`，启动比对即可决定是否重新拉取文档）。
    - 所有 `/api/agent/v1/*` 响应（含 `401`/`403`/CSV/二进制）均携带 `X-Platform-Version`、`X-Agent-API-Version`、`X-Agent-API-Major`、`X-Agent-Schema-Hash`；客户端声明低版本 `X-Agent-Client-Version` 时非阻断返回 `X-Agent-Upgrade-Available`；命中历史兼容端点时返回 `Deprecation` 与 `X-Agent-Replaced-By`。
 2. **六大正交能力域与 SSOT 注册表（`apps/server/src/modules/agent-docs.ts`）**
@@ -44,3 +44,9 @@
    - 只读 API Key 仅放行 `GET`/`HEAD` 及从注册表动态派生的 **`READONLY_POST_ALLOWLIST`**（`POST /analytics/units`、`POST /analytics/ledger`、`POST /analytics/export`、`POST /assets/templates/resolve`、`POST /export/units.csv`），其余写/删请求一律返回 `403 FORBIDDEN_METHOD`。
    - `fieldFilters`、`sectionCodes`、`groupBy` 等多值参数及 `POST /analytics/export` 顶层键均执行严校验，非法 JSON 或未识别键（如误传 `source`/`query`）一律返回 `400 VALIDATION_FAILED` 且错误体同时提供 `msg` 与 `message`。
    - 只读版 `GET /api/agent/v1/docs` 严格裁剪导言不含「写入」、`execution` 分组渲染为「工程执行与台账查询」、全文不含 `POST /api/agent/v1/jobs/run` 及任何写操作示例。
+4. **安全性、防回退与幂等可靠性（v0.8.14–v0.8.19）**
+   - `analytics/units`、`analytics/export`（平铺与 `params` 嵌套）及 `export/units.csv` 统一支持 `uncompletedOnly` 未完工筛选；
+   - `progress/units/update`、`PATCH /progress/units/:code` 与 legacy `units/progress` 默认禁止阶段倒退（`400 INVALID_TRANSITION`），仅显式 `allowRollback: true`（兼容 `force: true`）放行并记 `is_reset = 1` 与强审计；
+   - `POST /ledgers/:resourceType` 与 `/batch` 统一解析 `sectionCode`/`sectionId`，严禁非全标段密钥写入或修改 `section_id IS NULL` 的全项目公共台账（`403 FORBIDDEN_SCOPE`）；
+   - 高频写接口支持可选 `Idempotency-Key`（24h 缓存，重复相同请求体返回原结果并带 `X-Idempotent-Replayed: true`，异体返回 `409 IDEMPOTENCY_CONFLICT`）；
+   - `api-stats` 使用双驱动兼容 SQL 全量聚合统计（仅明细列表 `LIMIT 200`）并排除已过期密钥。

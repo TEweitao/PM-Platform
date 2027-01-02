@@ -1432,7 +1432,11 @@ export function registerAgentApiRoutes(app: FastifyInstance, ctx: AppContext): v
     if (!a) return;
     const { settings } = await loadProjectAndSettings(ctx, a.apiKey.projectId);
     const q = (req.query || {}) as { format?: string };
-    const body = (req.body || {}) as UnitBoqAnalysisQuery & { fileName?: string; uncompletedOnly?: boolean | string; completedOnly?: boolean | string };
+    const body = (req.body || {}) as Omit<UnitBoqAnalysisQuery, 'completedOnly' | 'uncompletedOnly'> & {
+      fileName?: string;
+      uncompletedOnly?: boolean | string;
+      completedOnly?: boolean | string;
+    };
     const maxRows = Math.min(Math.max(Number(body.limit) || 2000, 1), 5000);
     const result = await analyzeUnitsByBoq(ctx, a.apiKey.projectId, a.access, settings, {
       ...body,

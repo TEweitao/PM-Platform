@@ -1,5 +1,14 @@
 # PM-Platform 开发与知识演进日志 (Append-Only)
 
+## [2027-01-02] fix | 发布 v0.8.14–v0.8.19（第三轮开放 Agent API 59/59 全覆盖报告 3 缺陷 + 3 改进闭环）
+- 基于 `v0.8.13` 开放 Agent API（59/59 端点）全覆盖实测报告，拆分为 6 次独立提交逐项修复：
+  - **v0.8.14**（Bug #1）：`agent-api.ts` / `agent-docs.ts` 为 `analytics/units`、`analytics/export` 与 legacy `export/units.csv` 补齐 `uncompletedOnly`（新增 `agent-api.test.ts` Test 10）。
+  - **v0.8.15**（Bug #2）：`applySingleUnitUpdate` 增加默认阶段防回退护栏（`400 INVALID_TRANSITION`），仅显式 `allowRollback: true` 放行并记 `is_reset = 1` 与强审计（Test 11）。
+  - **v0.8.16**（安全缺陷 #3）：`POST /ledgers/:resourceType` 与 `/batch` 统一解析 `sectionCode`/`sectionId`，禁止单标段 Key 省略标段写入或修改 `section_id=NULL` 公共台账（Test 12）。
+  - **v0.8.17**（工程化改进 #1）：`app.ts` / `agent-api.ts` 7 大高频写接口支持可选 `Idempotency-Key` 24h 幂等去重与 `409 IDEMPOTENCY_CONFLICT` 检测（Test 13）。
+  - **v0.8.18**（监控改进 #2）：`api-stats` 改用双驱动兼容 SQL 全量聚合统计突破 `LIMIT 200` 截断并排除已过期密钥（Test 14）。
+  - **v0.8.19**（UI 改进 #3）：`ProjectAdminView.vue` 将标段 UUID 映射为可读编码/名称，并为已过期 Key 渲染橙色「已过期」徽标，同步全部文档。
+
 ## [2027-01-02] fix | 发布 v0.8.12–v0.8.13（v0.8.11 回归复测 2 项残留问题闭环）
 - 基于 `v0.8.11` 回归复测报告定位并关闭全部 2 项残留问题：
   - **v0.8.12**（中危残留 #1）：`apps/server/src/modules/planning.ts` 提高 `agent-plan` `max_tokens` 至 `4096`、补充精简输出硬约束，并在 `finish_reason="length"` 或 JSON 截断时自动以 `6144` 精简重试 1 次，新增 Test 41 mock fetch 回归校验。
