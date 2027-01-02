@@ -2936,4 +2936,86 @@ describe('PM-Platform 核心闭环集成测试', () => {
     );
     expect(String((emptyTpl.resultForLlm as { note?: string }).note || '')).toContain('is_active=1');
   });
+
+  it('41. AI 规划师首次生成提升 max_tokens 并对截断 JSON 自动精简重试一次 (v0.8.12)', async () => {
+    const origFetch = globalThis.fetch;
+    const origAiCfg = await appCtx.ctx.configCenter.getConfig('ai');
+    const seenMaxTokens: number[] = [];
+
+    await appCtx.ctx.configCenter.saveConfig(
+      'ai',
+      {
+        enabled: true,
+        baseUrl: 'http://mock-llm.local/v1',
+        apiKey: 'mock-key-for-unit-test',
+        model: 'mock-planner',
+      },
+      'test',
+    );
+
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const payload = JSON.parse(String(init?.body || '{}')) as { max_tokens?: number };
+      seenMaxTokens.push(Number(payload.max_tokens || 0));
+      if (seenMaxTokens.length === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                finish_reason: 'length',
+                message: { content: '{"name":"截断计划","method":"flow_section","tasks":[{"taskKey":"T1","name":"未闭合' },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  name: '精简重试流水计划',
+                  planLevel: 'phase',
+                  method: 'flow_section',
+                  skillId: 'skill_flow_municipal',
+                  startDate: '2027-02-01',
+                  rationale: '精简重试后完整闭合',
+                  risks: [],
+                  tasks: [
+                    { taskKey: 'T1', name: '勘察放线', groupName: '准备', durationDays: 5, predecessors: [] },
+                    { taskKey: 'T2', name: '管网施工', groupName: '流水段1', durationDays: 10, predecessors: [{ key: 'T1', type: 'FS', lagDays: 0 }] },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    try {
+      const res = await appCtx.app.inject({
+        method: 'POST',
+        url: `/api/v1/projects/${projectAId}/planning/agent-plan`,
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: {
+          skillId: 'skill_flow_municipal',
+          planLevel: 'phase',
+          message: '生成市政流水施工规划',
+        },
+      });
+      expect(res.statusCode).toBe(200);
+      const data = res.json().data as { usedAi: boolean; draft: { method: string; tasks: unknown[] } };
+      expect(data.usedAi).toBe(true);
+      expect(data.draft.method).toBe('flow_section');
+      expect(data.draft.tasks).toHaveLength(2);
+      expect(seenMaxTokens).toEqual([4096, 6144]);
+    } finally {
+      globalThis.fetch = origFetch;
+      await appCtx.ctx.configCenter.saveConfig('ai', origAiCfg, 'test-restore');
+    }
+  });
 });

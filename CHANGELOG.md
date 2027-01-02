@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.12] - 2027-01-02
+
+基于 `v0.8.11` 回归复测报告残留问题 #1（中危）修复。
+
+### Fixed
+- **AI 规划师 `max_tokens` 扩容与截断自动精简重试**（`apps/server/src/modules/planning.ts`）：
+  - 提示词新增精简输出硬约束（限制 `rationale`、`risks`、`remark` 与任务总数，要求紧凑 JSON 一次性闭合）；
+  - 首次请求 `max_tokens` 由 `2400` 提升至 `4096`（超时上限升至 `60s`）；
+  - 检测到 `finish_reason="length"` 或 JSON 截断错误时自动以 `max_tokens=6144` 精简重试 1 次，并在回退时以 `truncated_length` 写入 `fallbackReason` / `ai_call_logs`。
+
 ## [v0.8.11] - 2027-01-02
 
 基于 `v0.8.5` 第二轮真实 DeepSeek Agent 深度专项测试报告工具指引优化 #4 与全量文档同步。

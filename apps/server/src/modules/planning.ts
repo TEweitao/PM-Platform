@@ -1481,53 +1481,90 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
           settings.agent?.planningPromptHint ? `项目专属规划口径：${settings.agent.planningPromptHint}` : '',
           `请仅输出合法 JSON，严格匹配 Schema：{name, planLevel, method, skillId, startDate, targetEndDate?, rationale, risks:[], tasks:[{taskKey,name,groupName,workUnitCode?,durationDays,predecessors:[{key,type:"FS"|"SS",lagDays}],remark?}]}`,
           `枚举硬约束：method 必须严格取 "cpm_wbs" | "flow_section" | "parallel_batch" | "milestone_pull" 之一（默认使用 "${selectedSkill.method}"）；planLevel 必须严格取 "master" | "phase" | "rolling" 之一（默认使用 "${targetPlanLevel}"）；skillId 必须填写 "${selectedSkill.id}"。`,
+          `输出精简约束：rationale 不超过 120 字，risks 最多 4 条且每条不超过 40 字，每条任务的 remark 不超过 30 字（可省略），任务总数控制在 8–20 项；必须输出紧凑 JSON，严禁附带任何额外说明文字，确保 JSON 一次性完整闭合。`,
           `严禁编造不存在的 workUnitCode，只允许从给定 units[].code 中选取。日期与关键路径将由后端确定性 CPM 引擎重算。`,
         ].filter(Boolean).join('\n');
 
-        const res = await fetch(`${aiCfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${aiCfg.apiKey}` },
-          body: JSON.stringify({
-            model: aiCfg.model,
-            temperature: 0.2,
-            max_tokens: 2400,
-            messages: [
-              { role: 'system', content: promptParts },
-              {
-                role: 'user',
-                content: JSON.stringify({
-                  userInstruction: b.message || `请按 ${selectedSkill.name} 生成施工规划`,
-                  selectedSkill: {
-                    id: selectedSkill.id,
-                    name: selectedSkill.name,
-                    method: selectedSkill.method,
-                  },
-                  planLevel: targetPlanLevel,
-                  startDate: targetStartDate,
-                  methodParams,
-                  profile: {
-                    projectName: profile.projectName,
-                    projectType: profile.projectType,
-                    plannedStartDate: profile.plannedStartDate,
-                    plannedEndDate: profile.plannedEndDate,
-                    totalContractAmount: profile.totalContractAmount,
-                    boqCategories: profile.boqCategories,
-                    activePermitCount: profile.activePermitCount,
-                    openCriticalIssueCount: profile.openCriticalIssueCount,
-                    units: profile.units.slice(0, 24).map((u) => ({ code: u.code, name: u.name, region: u.region, amount: u.estimatedAmount, stage: u.currentStage })),
-                  },
-                  currentDraft: b.currentDraft || undefined,
-                }),
-              },
-            ],
-          }),
-          signal: AbortSignal.timeout(Math.min(aiCfg.timeoutMs || 30000, 45000)),
-        });
-        if (res.ok) {
-          const j = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-          const text = String(j.choices?.[0]?.message?.content || '').trim();
-          const jsonText = text.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
-          const normalized = normalizeLlmPlanningDraft(JSON.parse(jsonText), {
+        const baseUserPayload = {
+          userInstruction: b.message || `请按 ${selectedSkill.name} 生成施工规划`,
+          selectedSkill: {
+            id: selectedSkill.id,
+            name: selectedSkill.name,
+            method: selectedSkill.method,
+          },
+          planLevel: targetPlanLevel,
+          startDate: targetStartDate,
+          methodParams,
+          profile: {
+            projectName: profile.projectName,
+            projectType: profile.projectType,
+            plannedStartDate: profile.plannedStartDate,
+            plannedEndDate: profile.plannedEndDate,
+            totalContractAmount: profile.totalContractAmount,
+            boqCategories: profile.boqCategories,
+            activePermitCount: profile.activePermitCount,
+            openCriticalIssueCount: profile.openCriticalIssueCount,
+            units: profile.units.slice(0, 24).map((u) => ({ code: u.code, name: u.name, region: u.region, amount: u.estimatedAmount, stage: u.currentStage })),
+          },
+          currentDraft: b.currentDraft || undefined,
+        };
+
+        const invokePlanningLlm = async (maxTokens: number, extraUserNote?: string) => {
+          const messages: Array<{ role: 'system' | 'user'; content: string }> = [
+            { role: 'system', content: promptParts },
+            { role: 'user', content: JSON.stringify(baseUserPayload) },
+          ];
+          if (extraUserNote) {
+            messages.push({ role: 'user', content: extraUserNote });
+          }
+          const res = await fetch(`${aiCfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${aiCfg.apiKey}` },
+            body: JSON.stringify({
+              model: aiCfg.model,
+              temperature: 0.2,
+              max_tokens: maxTokens,
+              messages,
+            }),
+            signal: AbortSignal.timeout(Math.min(aiCfg.timeoutMs || 45000, 60000)),
+          });
+          if (!res.ok) {
+            return { ok: false as const, status: res.status, finishReason: '', content: '' };
+          }
+          const j = (await res.json()) as {
+            choices?: Array<{ finish_reason?: string; message?: { content?: string } }>;
+          };
+          const choice = j.choices?.[0];
+          return {
+            ok: true as const,
+            status: res.status,
+            finishReason: String(choice?.finish_reason || ''),
+            content: String(choice?.message?.content || '').trim(),
+          };
+        };
+
+        const tryParsePlanningDraft = (rawContent: string, finishReason: string) => {
+          const jsonText = rawContent.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
+          let rawObj: unknown;
+          try {
+            rawObj = JSON.parse(jsonText);
+          } catch (err) {
+            const msg = (err as Error)?.message || 'JSON parse error';
+            const truncated = finishReason === 'length' || /unterminated string|unexpected end/i.test(msg);
+            return {
+              ok: false as const,
+              truncated,
+              reason: truncated ? `truncated_length: ${msg}` : `error: ${msg}`,
+            };
+          }
+          if (finishReason === 'length') {
+            return {
+              ok: false as const,
+              truncated: true,
+              reason: 'truncated_length: finish_reason=length',
+            };
+          }
+          const normalized = normalizeLlmPlanningDraft(rawObj, {
             name: `${profile.projectName}-${selectedSkill.name}`,
             method: selectedSkill.method,
             skillId: selectedSkill.id,
@@ -1536,16 +1573,40 @@ export function registerPlanningRoutes(app: FastifyInstance, ctx: AppContext): v
             sectionId: b.sectionId,
           });
           const parsed = PlanningDraftSchema.safeParse(normalized);
-          if (parsed.success) {
-            draft = parsed.data;
+          if (!parsed.success) {
+            const firstErr = parsed.error.issues[0];
+            return {
+              ok: false as const,
+              truncated: false,
+              reason: `schema_validation_failed: ${firstErr?.path?.join('.') || 'root'} ${firstErr?.message || ''}`,
+            };
+          }
+          return { ok: true as const, draft: parsed.data };
+        };
+
+        let callRes = await invokePlanningLlm(4096);
+        if (!callRes.ok) {
+          fallbackReason = `http_${callRes.status}`;
+        } else {
+          let attempt = tryParsePlanningDraft(callRes.content, callRes.finishReason);
+          if (!attempt.ok && attempt.truncated) {
+            callRes = await invokePlanningLlm(
+              6144,
+              '上次输出因长度达到上限被截断，请输出紧凑单行 JSON、省略非必要 remark 并将任务总数精简至 12–16 项，确保完整闭合。',
+            );
+            if (!callRes.ok) {
+              fallbackReason = `http_${callRes.status}`;
+            } else {
+              attempt = tryParsePlanningDraft(callRes.content, callRes.finishReason);
+            }
+          }
+          if (attempt.ok) {
+            draft = attempt.draft;
             usedAi = true;
             assistantReply = `已通过 AI 模型结合「${selectedSkill.name}」生成结构化规划草案（共 ${draft.tasks.length} 项任务），并经后端 CPM 引擎完成日期与关键路径校验。`;
-          } else {
-            const firstErr = parsed.error.issues[0];
-            fallbackReason = `schema_validation_failed: ${firstErr?.path?.join('.') || 'root'} ${firstErr?.message || ''}`.slice(0, 180);
+          } else if (!fallbackReason) {
+            fallbackReason = attempt.reason.slice(0, 180);
           }
-        } else {
-          fallbackReason = `http_${res.status}`;
         }
       } catch (err) {
         // AI 不可用或结构校验未过时自动回退本地确定性 Skill 引擎
